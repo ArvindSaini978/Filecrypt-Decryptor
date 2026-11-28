@@ -53,17 +53,18 @@ import (
 // ==============================================================================
 
 const (
-	UIWidth          = 108
-	AppTitle         = "FILECRYPT DECRYPTOR"
-	AppVersion       = "v2.0.0"
-	AppAuthor        = "ArvindSaini978"
-	AppRepoURL       = "https://github.com/ArvindSaini978/Filecrypt-Decryptor"
-	AppGithubProfile = "https://github.com/ArvindSaini978"
-	AppLicense       = "GPL-3.0 License"
-	AppLicenseURL    = "https://github.com/ArvindSaini978/Filecrypt-Decryptor/blob/master/LICENSE"
-	AppYear          = "2026"
-	AppDataFolder    = "FilecryptDecryptor"
-	MaxSettingsSlots = 19
+	UIWidth             = 108
+	AppTitle            = "FILECRYPT DECRYPTOR"
+	AppVersion          = "v2.0.0"
+	AppAuthor           = "ArvindSaini978"
+	AppRepoURL          = "https://github.com/ArvindSaini978/Filecrypt-Decryptor"
+	AppGithubProfile    = "https://github.com/ArvindSaini978"
+	AppLicense          = "GPL-3.0 License"
+	AppLicenseURL       = "https://github.com/ArvindSaini978/Filecrypt-Decryptor/blob/master/LICENSE"
+	AppYear             = "2026"
+	AppDataFolder       = "FilecryptDecryptor"
+	MaxSettingsSlots    = 19
+	DefaultRequestDelay = 0.2
 )
 
 // ==============================================================================
@@ -100,6 +101,8 @@ var (
 		MaxIdleConnsPerHost: 16,
 		IdleConnTimeout:     60 * time.Second,
 	}
+
+	BrowserPriorityOrder = []string{"chrome", "msedge", "brave", "chromium"}
 )
 
 // resolveSaveDir resolves save_directory relative to AppDir (next to the .exe) unless an
@@ -121,23 +124,115 @@ func resolveSaveDir(cfg *AppConfig) string {
 	return filepath.Join(AppDir, raw)
 }
 
-// resolveProfileDir resolves profile_directory relative to AppDataDir (%APPDATA%\FilecryptDecryptor)
-// unless an absolute path was configured by the user.
-func resolveProfileDir(cfg *AppConfig) string {
-	raw := strings.TrimSpace(cfg.Get("Session", "profile_directory", "./browser_profile"))
-	if raw == "" {
-		raw = "./browser_profile"
-	}
-	if filepath.IsAbs(raw) {
-		if abs, err := filepath.Abs(raw); err == nil {
-			return abs
-		}
-		return raw
-	}
-	if abs, err := filepath.Abs(filepath.Join(AppDataDir, raw)); err == nil {
+// resolveProfileDir always returns %APPDATA%\FilecryptDecryptor\browser_profile.
+func resolveProfileDir() string {
+	target := filepath.Join(AppDataDir, "browser_profile")
+	if abs, err := filepath.Abs(target); err == nil {
 		return abs
 	}
-	return filepath.Join(AppDataDir, raw)
+	return target
+}
+
+// ==============================================================================
+// STRICT PER-BROWSER INSTALLATION DETECTION
+// ==============================================================================
+
+func findInstalledBrowserPath(choice string) string {
+	choice = strings.ToLower(strings.TrimSpace(choice))
+
+	// Collect all possible Program Files / AppData roots (including ProgramW6432 so 32-bit
+	// processes on 64-bit Windows always see 64-bit C:\Program Files).
+	roots := []string{
+		os.Getenv("ProgramW6432"),
+		os.Getenv("ProgramFiles"),
+		os.Getenv("ProgramFiles(x86)"),
+		os.Getenv("LocalAppData"),
+		`C:\Program Files`,
+		`C:\Program Files (x86)`,
+	}
+
+	var relPaths []string
+	var exeNames []string
+
+	switch choice {
+	case "chrome":
+		exeNames = []string{"chrome.exe"}
+		relPaths = []string{`Google\Chrome\Application\chrome.exe`}
+	case "msedge":
+		exeNames = []string{"msedge.exe"}
+		relPaths = []string{`Microsoft\Edge\Application\msedge.exe`}
+	case "brave":
+		exeNames = []string{"brave.exe"}
+		relPaths = []string{`BraveSoftware\Brave-Browser\Application\brave.exe`}
+	case "chromium":
+		// "chromium" checks standalone Chromium first, then any installed Chromium-based
+		// browser in order of availability (Chrome -> Edge -> Brave).
+		exeNames = []string{"chromium.exe", "chrome.exe", "msedge.exe", "brave.exe"}
+		relPaths = []string{
+			`Chromium\Application\chrome.exe`,
+			`Chromium\Application\chromium.exe`,
+			`Google\Chrome\Application\chrome.exe`,
+			`Microsoft\Edge\Application\msedge.exe`,
+			`BraveSoftware\Brave-Browser\Application\brave.exe`,
+		}
+	default:
+		return ""
+	}
+
+	for _, rel := range relPaths {
+		for _, root := range roots {
+			if root == "" {
+				continue
+			}
+			full := filepath.Join(root, rel)
+			if info, err := os.Stat(full); err == nil && !info.IsDir() {
+				return full
+			}
+		}
+	}
+
+	for _, exeName := range exeNames {
+		if p, err := exec.LookPath(exeName); err == nil && p != "" {
+			return p
+		}
+	}
+	return ""
+}
+
+func isBrowserInstalled(choice string) bool {
+	return findInstalledBrowserPath(choice) != ""
+}
+
+func getFirstInstalledBrowser() string {
+	for _, b := range BrowserPriorityOrder {
+		if isBrowserInstalled(b) {
+			return b
+		}
+	}
+	return "chrome"
+}
+
+func getBrowserLabel(val string) string {
+	val = strings.ToLower(strings.TrimSpace(val))
+	if meta, ok := SettingsMetadata["1"]; ok {
+		for _, opt := range meta.Options {
+			if opt.Value == val {
+				return opt.Label
+			}
+		}
+	}
+	switch val {
+	case "chrome":
+		return "Google Chrome"
+	case "msedge":
+		return "Microsoft Edge"
+	case "brave":
+		return "Brave Browser"
+	case "chromium":
+		return "Chromium"
+	default:
+		return strings.ToUpper(val)
+	}
 }
 
 // ==============================================================================
@@ -458,8 +553,6 @@ func truncateMiddlePlain(s string, maxWidth int, mainStyle string) string {
 	}
 	headLen := maxWidth - 1 - tailLen
 
-	// If an episode/part token (like S01E04) would be cut off by headLen, keep the episode
-	// token visible right before the ellipsis so every episode row is clearly distinguishable.
 	if subLoc := episodeTokenRegex.FindStringSubmatchIndex(s); len(subLoc) >= 4 {
 		epStart, epEnd := subLoc[2], subLoc[3]
 		epEndWidth := runewidth.StringWidth(s[:epEnd])
@@ -678,8 +771,24 @@ type tableCol struct {
 }
 
 type tableRow struct {
-	IsSection bool
-	Cells     []string
+	IsSection    bool
+	SectionTitle string
+	Cells        []string
+}
+
+func formatRuleLine(ruleChar string, title string, totalWidth int) string {
+	if title == "" {
+		return BorderSubtle + strings.Repeat(ruleChar, totalWidth) + Reset
+	}
+	titleSegmented := " " + title + " "
+	tWidth := visibleWidth(titleSegmented)
+	rem := totalWidth - 2 - tWidth
+	if rem < 1 {
+		rem = 1
+	}
+	return BorderSubtle + strings.Repeat(ruleChar, 2) + Reset +
+		titleSegmented +
+		BorderSubtle + strings.Repeat(ruleChar, rem) + Reset
 }
 
 func renderTable(cols []tableCol, rows []tableRow, heavyHeader bool, totalInnerWidth int) []string {
@@ -758,14 +867,20 @@ func renderTable(cols []tableCol, rows []tableRow, heavyHeader bool, totalInnerW
 	if heavyHeader {
 		ruleChar = "━"
 	}
-	out = append(out, BorderSubtle+strings.Repeat(ruleChar, totalInnerWidth)+Reset)
 
-	// Pre-calculate uniform column widths for spanned (bottom-section) rows so that if any
-	// bottom action row needs a wider col[1] (e.g. "Decrypt All Links"), ALL bottom action
-	// rows use that exact same col[1] width and stay 100% vertically aligned!
+	// Merge the first section title ("General") directly into the header underline
+	startRowIdx := 0
+	headerSectionTitle := ""
+	if len(rows) > 0 && rows[0].IsSection {
+		headerSectionTitle = rows[0].SectionTitle
+		startRowIdx = 1
+	}
+	out = append(out, formatRuleLine(ruleChar, headerSectionTitle, totalInnerWidth))
+
 	spannedCol1Boost := 0
 	if numCols >= 3 && cols[1].Justify == "left" && cols[1].NoWrap {
-		for _, r := range rows {
+		for idx := startRowIdx; idx < len(rows); idx++ {
+			r := rows[idx]
 			if r.IsSection {
 				continue
 			}
@@ -785,14 +900,13 @@ func renderTable(cols []tableCol, rows []tableRow, heavyHeader bool, totalInnerW
 		}
 	}
 
-	for _, r := range rows {
+	for idx := startRowIdx; idx < len(rows); idx++ {
+		r := rows[idx]
 		if r.IsSection {
-			out = append(out, BorderSubtle+strings.Repeat("─", totalInnerWidth)+Reset)
+			out = append(out, formatRuleLine("─", r.SectionTitle, totalInnerWidth))
 			continue
 		}
 
-		// Collapse all trailing empty columns into the last non-empty left-aligned NoWrap
-		// column so footer action descriptions span cleanly across the remaining width.
 		rowColWidths := make([]int, numCols)
 		copy(rowColWidths, colWidths)
 		activeCols := numCols
@@ -817,8 +931,6 @@ func renderTable(cols []tableCol, rows []tableRow, heavyHeader bool, totalInnerW
 			rowColWidths[lastNonEmpty] += extraWidth
 			activeCols = lastNonEmpty + 1
 
-			// Apply the uniform bottom-section boost to col[1] on all spanned rows so
-			// [N], [P], [A], and [Esc] descriptions start at the exact same column!
 			if lastNonEmpty >= 2 && spannedCol1Boost > 0 && rowColWidths[lastNonEmpty]-spannedCol1Boost >= 20 {
 				rowColWidths[1] += spannedCol1Boost
 				rowColWidths[lastNonEmpty] -= spannedCol1Boost
@@ -1028,7 +1140,7 @@ func renderContainerInfoPanel(containerTitle string, totalLinks int, totalHosts 
 }
 
 // ==============================================================================
-// CONFIGURATION MANAGEMENT & VALIDATOR
+// CONFIGURATION MANAGEMENT & VALIDATOR (1-TO-1 MATCH WITH SETTINGS MENU)
 // ==============================================================================
 
 type SettingOption struct {
@@ -1054,7 +1166,7 @@ var SettingsMetadata = map[string]SettingMeta{
 		Key:     "browser",
 		Title:   "Web Browser",
 		Info:    "Select which installed web browser should be launched.",
-		Warning: "Make sure the browser you choose is installed on your PC (or set executable_path).",
+		Warning: "Only browsers installed on your PC can be selected.",
 		Options: []SettingOption{
 			{"chrome", "Google Chrome", "Recommended"},
 			{"msedge", "Microsoft Edge", "Pre-installed on Windows"},
@@ -1088,54 +1200,6 @@ var SettingsMetadata = map[string]SettingMeta{
 	},
 	"4": {
 		ID:      "4",
-		Section: "Output",
-		Key:     "save_to_file",
-		Title:   "Save Decrypted URLs to .txt File",
-		Info:    "Controls whether decrypted URLs are saved as .txt files on your disk.",
-		Warning: "Turn OFF if you only want to copy/paste links from the console or clipboard without leaving files on disk.",
-		Options: []SettingOption{
-			{"true", "YES", "Save decrypted URLs to .txt files in your Save Directory (Recommended)"},
-			{"false", "NO", "Do NOT save files to disk (Show in console & use [C] / Auto-Copy only)"},
-		},
-	},
-	"5": {
-		ID:      "5",
-		Section: "Output",
-		Key:     "copy_to_clipboard",
-		Title:   "Auto-Copy Decrypted URLs to Clipboard",
-		Info:    "Automatically copies decrypted URLs to your Windows Clipboard when decryption finishes.",
-		Warning: "If YES, whatever text you currently have copied in your clipboard will be overwritten.",
-		Options: []SettingOption{
-			{"false", "NO", "Do NOT touch my clipboard automatically (You can still press [C] manually)"},
-			{"true", "YES", "Copy decrypted URLs to Windows Clipboard automatically"},
-		},
-	},
-	"6": {
-		ID:      "6",
-		Section: "Output",
-		Key:     "include_container_title_in_filename",
-		Title:   "Include Container Title in Saved Filename",
-		Info:    "Uses the container's title in the .txt filename (e.g. 'Show_Name_1080p_mega_nz.txt').",
-		Warning: "If NO, files save as 'decrypted_mega_nz.txt' and WILL OVERWRITE previous containers from the same host!",
-		Options: []SettingOption{
-			{"true", "YES", "Save as '<Container_Title>_<Host>.txt' (Recommended - Prevents Overwriting!)"},
-			{"false", "NO", "Save as 'decrypted_<Host>.txt' (Warning: Overwrites previous file for same host!)"},
-		},
-	},
-	"7": {
-		ID:      "7",
-		Section: "Session",
-		Key:     "keep_session_across_containers",
-		Title:   "Session Persistence Across Containers ('N')",
-		Info:    "Filecrypt uses a temporary session cookie (PHPSESSID) that only lives while the browser stays open.",
-		Warning: "If KEEP ALIVE, pressing 'N' keeps the browser open so solved Captchas stay remembered! (Closing browser resets Captchas).",
-		Options: []SettingOption{
-			{"true", "KEEP ALIVE", "Keep Browser Open & Remember Solved Captchas During Session (Recommended)"},
-			{"false", "RESET EACH", "Clear Cookies & Start Fresh on Every New Container (Forces New Captcha)"},
-		},
-	},
-	"8": {
-		ID:      "8",
 		Section: "Behavior",
 		Key:     "skip_offline_links",
 		Title:   "Skip Offline / Dead Links",
@@ -1146,28 +1210,75 @@ var SettingsMetadata = map[string]SettingMeta{
 			{"true", "YES", "Automatically Skip Links Marked Offline (Red Status Icon)"},
 		},
 	},
+	"5": {
+		ID:      "5",
+		Section: "Output",
+		Key:     "save_to_file",
+		Title:   "Save Decrypted URLs to .txt File",
+		Info:    "Controls whether decrypted URLs are saved as .txt files on your disk.",
+		Warning: "Turn OFF if you only want to copy/paste links from the console or clipboard without leaving files on disk.",
+		Options: []SettingOption{
+			{"true", "YES", "Save decrypted URLs to .txt files in your Save Directory (Recommended)"},
+			{"false", "NO", "Do NOT save files to disk (Show in console & use [C] / Auto-Copy only)"},
+		},
+	},
+	"6": {
+		ID:      "6",
+		Section: "Output",
+		Key:     "copy_to_clipboard",
+		Title:   "Auto-Copy Decrypted URLs to Clipboard",
+		Info:    "Automatically copies decrypted URLs to your Windows Clipboard when decryption finishes.",
+		Warning: "If YES, whatever text you currently have copied in your clipboard will be overwritten.",
+		Options: []SettingOption{
+			{"false", "NO", "Do NOT touch my clipboard automatically (You can still press [C] manually)"},
+			{"true", "YES", "Copy decrypted URLs to Windows Clipboard automatically"},
+		},
+	},
+	"7": {
+		ID:      "7",
+		Section: "Output",
+		Key:     "include_container_title_in_filename",
+		Title:   "Include Container Title in Saved Filename",
+		Info:    "Uses the container's title in the .txt filename (e.g. 'Show_Name_1080p_mega_nz.txt').",
+		Warning: "If NO, files save as 'decrypted_mega_nz.txt' and WILL OVERWRITE previous containers from the same host!",
+		Options: []SettingOption{
+			{"true", "YES", "Save as '<Container_Title>_<Host>.txt' (Recommended - Prevents Overwriting!)"},
+			{"false", "NO", "Save as 'decrypted_<Host>.txt' (Warning: Overwrites previous file for same host!)"},
+		},
+	},
+	"9": {
+		ID:      "9",
+		Section: "Session",
+		Key:     "keep_session_across_containers",
+		Title:   "Session Persistence Across Containers ('N')",
+		Info:    "Filecrypt uses a temporary session cookie (PHPSESSID) that only lives while the browser stays open.",
+		Warning: "If KEEP ALIVE, pressing 'N' keeps the browser open so solved Captchas stay remembered! (Closing browser resets Captchas).",
+		Options: []SettingOption{
+			{"true", "KEEP ALIVE", "Keep Browser Open & Remember Solved Captchas During Session (Recommended)"},
+			{"false", "RESET EACH", "Clear Cookies & Start Fresh on Every New Container (Forces New Captcha)"},
+		},
+	},
 }
+
+var ConfigSectionsOrder = []string{"General", "Behavior", "Output", "Session"}
 
 var DefaultConfigMap = map[string]map[string]string{
 	"General": {
-		"browser":         "chrome",
-		"executable_path": "",
-		"debug_mode":      "false",
-	},
-	"Output": {
-		"save_to_file":                        "true",
-		"save_directory":                      "./decrypted_links",
-		"copy_to_clipboard":                   "false",
-		"include_container_title_in_filename": "true",
-	},
-	"Session": {
-		"keep_session_across_containers": "true",
-		"profile_directory":              "./browser_profile",
+		"browser":    "chrome",
+		"debug_mode": "false",
 	},
 	"Behavior": {
 		"resolve_mode":       "invisible",
 		"skip_offline_links": "false",
-		"request_delay":      "0.2",
+	},
+	"Output": {
+		"save_to_file":                        "true",
+		"copy_to_clipboard":                   "false",
+		"include_container_title_in_filename": "true",
+		"save_directory":                      "./decrypted_links",
+	},
+	"Session": {
+		"keep_session_across_containers": "true",
 	},
 }
 
@@ -1184,6 +1295,7 @@ func NewAppConfig() *AppConfig {
 			c.data[sec][k] = v
 		}
 	}
+	c.data["General"]["browser"] = getFirstInstalledBrowser()
 	return c
 }
 
@@ -1227,15 +1339,6 @@ func (c *AppConfig) GetBool(sec, key string, fallback bool) bool {
 	}
 }
 
-func (c *AppConfig) GetFloat(sec, key string, fallback float64) float64 {
-	val := strings.TrimSpace(c.Get(sec, key, ""))
-	f, err := strconv.ParseFloat(val, 64)
-	if err != nil {
-		return fallback
-	}
-	return f
-}
-
 func (c *AppConfig) Set(sec, key, val string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1256,63 +1359,50 @@ func writeCleanConfigFile(cfg *AppConfig) {
 # ====================================================================
 
 [General]
-# Allowed: chrome, msedge, brave, chromium  (Recommended: chrome)
+# [1] Web Browser — Allowed: chrome, msedge, brave, chromium  (Recommended: chrome)
 browser = %s
 
-# Optional full path to custom browser .exe (Leave empty for default installation)
-executable_path = %s
-
-# Allowed: true, false  (Recommended: false for clean UI)
+# [2] Debug Logging Mode — Allowed: true, false  (Recommended: false for clean UI)
 debug_mode = %s
 
-[Output]
-# Allowed: true, false  (Set to false if you only want to copy/paste links without saving .txt files to disk)
-save_to_file = %s
-
-# Folder where decrypted .txt files are saved (relative to the .exe folder, or an absolute path)
-save_directory = %s
-
-# Allowed: true, false  (Recommended: false so your clipboard isn't overwritten unexpectedly)
-copy_to_clipboard = %s
-
-# Allowed: true, false  (Recommended: true! If false, 'decrypted_mega_nz.txt' gets overwritten by new containers!)
-include_container_title_in_filename = %s
-
-[Session]
-# Allowed: true, false  (Recommended: true - Keeps browser open when pressing 'N' so solved Captchas are remembered!)
-# Note: Closing the browser window always ends Filecrypt's temporary PHPSESSID session cookie.
-keep_session_across_containers = %s
-
-# Folder where browser profile is stored (inside %%APPDATA%%\%s, or an absolute path)
-profile_directory = %s
-
 [Behavior]
-# Allowed: invisible, single_tab  (Recommended: invisible for ZERO tab flashing!)
+# [3] Link Resolution Method — Allowed: invisible, single_tab  (Recommended: invisible for ZERO tab flashing!)
 resolve_mode = %s
 
-# Allowed: true, false  (Recommended: false in case Filecrypt falsely reports a link offline)
+# [4] Skip Offline / Dead Links — Allowed: true, false  (Recommended: false in case Filecrypt falsely reports a link offline)
 skip_offline_links = %s
 
-# Delay in seconds between links (Allowed: 0.0 to 10.0, Recommended: 0.2)
-request_delay = %s
+[Output]
+# [5] Save URLs to .txt File — Allowed: true, false  (Set to false if you only want to copy/paste links without saving .txt files to disk)
+save_to_file = %s
+
+# [6] Auto-Copy URLs to Clipboard — Allowed: true, false  (Recommended: false so your clipboard isn't overwritten unexpectedly)
+copy_to_clipboard = %s
+
+# [7] Include Container Title in File — Allowed: true, false  (Recommended: true! If false, 'decrypted_mega_nz.txt' gets overwritten by new containers!)
+include_container_title_in_filename = %s
+
+# [8] Change Save Directory — Folder where decrypted .txt files are saved (relative to the .exe folder, or an absolute path)
+save_directory = %s
+
+[Session]
+# [9] Session Mode on New Container — Allowed: true, false  (Recommended: true - Keeps browser open when pressing 'N' so solved Captchas are remembered!)
+# Note: Closing the browser window always ends Filecrypt's temporary PHPSESSID session cookie.
+keep_session_across_containers = %s
 `,
 		AppVersion,
 		AppAuthor,
 		AppRepoURL,
 		AppLicense,
-		cfg.Get("General", "browser", "chrome"),
-		cfg.Get("General", "executable_path", ""),
+		cfg.Get("General", "browser", getFirstInstalledBrowser()),
 		cfg.Get("General", "debug_mode", "false"),
-		cfg.Get("Output", "save_to_file", "true"),
-		cfg.Get("Output", "save_directory", "./decrypted_links"),
-		cfg.Get("Output", "copy_to_clipboard", "false"),
-		cfg.Get("Output", "include_container_title_in_filename", "true"),
-		cfg.Get("Session", "keep_session_across_containers", "true"),
-		AppDataFolder,
-		cfg.Get("Session", "profile_directory", "./browser_profile"),
 		cfg.Get("Behavior", "resolve_mode", "invisible"),
 		cfg.Get("Behavior", "skip_offline_links", "false"),
-		cfg.Get("Behavior", "request_delay", "0.2"),
+		cfg.Get("Output", "save_to_file", "true"),
+		cfg.Get("Output", "copy_to_clipboard", "false"),
+		cfg.Get("Output", "include_container_title_in_filename", "true"),
+		cfg.Get("Output", "save_directory", "./decrypted_links"),
+		cfg.Get("Session", "keep_session_across_containers", "true"),
 	)
 	_ = os.WriteFile(ConfigPath, []byte(content), 0644)
 }
@@ -1366,14 +1456,30 @@ func validateAndLoadConfig() *AppConfig {
 
 	for {
 		var errs []string
+		needsCleanRewrite := false
+
 		cfg, parseErr := parseRawINI(ConfigPath)
 		if parseErr != nil {
 			errs = append(errs, fmt.Sprintf("File syntax corrupted: %v", parseErr))
 		}
 
 		if len(errs) == 0 {
-			sectionsOrder := []string{"General", "Output", "Session", "Behavior"}
-			for _, sec := range sectionsOrder {
+			// Detect any deprecated v2.0.0 keys (executable_path, profile_directory, request_delay)
+			// so we can automatically rewrite a clean config.ini once validation passes.
+			for sec, kv := range cfg.data {
+				defaultKeys, secExists := DefaultConfigMap[sec]
+				if !secExists {
+					needsCleanRewrite = true
+					continue
+				}
+				for k := range kv {
+					if _, kExists := defaultKeys[k]; !kExists {
+						needsCleanRewrite = true
+					}
+				}
+			}
+
+			for _, sec := range ConfigSectionsOrder {
 				keys := DefaultConfigMap[sec]
 				if !cfg.HasSection(sec) {
 					errs = append(errs, fmt.Sprintf("Missing section: [%s]", sec))
@@ -1406,32 +1512,25 @@ func validateAndLoadConfig() *AppConfig {
 					if !isValid {
 						errs = append(errs, fmt.Sprintf("[%s] %s = '%s' is invalid! (Allowed: %s)", sec, k, val, strings.Join(allowed, ", ")))
 					} else {
+						// If the configured browser was uninstalled, automatically fall back to the first
+						// installed browser in priority order: chrome -> msedge -> brave -> chromium.
+						if sec == "General" && k == "browser" && !isBrowserInstalled(val) {
+							fallbackB := getFirstInstalledBrowser()
+							if isBrowserInstalled(fallbackB) {
+								val = fallbackB
+								needsCleanRewrite = true
+							}
+						}
 						cfg.Set(sec, k, val)
-					}
-				}
-			}
-
-			if cfg.HasOption("Behavior", "request_delay") {
-				rawDelay := strings.TrimSpace(cfg.Get("Behavior", "request_delay", ""))
-				dVal, err := strconv.ParseFloat(rawDelay, 64)
-				if err != nil {
-					errs = append(errs, fmt.Sprintf("[Behavior] request_delay = '%s' is not a valid number (Recommended: 0.2)", rawDelay))
-				} else if dVal < 0 || dVal > 30 {
-					errs = append(errs, fmt.Sprintf("[Behavior] request_delay = '%s' must be between 0.0 and 30.0", rawDelay))
-				}
-			}
-
-			if cfg.HasOption("General", "executable_path") {
-				exeP := strings.TrimSpace(cfg.Get("General", "executable_path", ""))
-				if exeP != "" {
-					if _, err := os.Stat(exeP); os.IsNotExist(err) {
-						errs = append(errs, fmt.Sprintf("[General] executable_path = '%s' does not exist on this PC!", exeP))
 					}
 				}
 			}
 		}
 
 		if len(errs) == 0 {
+			if needsCleanRewrite {
+				writeCleanConfigFile(cfg)
+			}
 			return cfg
 		}
 
@@ -1491,17 +1590,13 @@ func validateAndLoadConfig() *AppConfig {
 					}
 				}
 				if !valid && hasDefault {
-					fixedCfg.Set(sec, k, defaultVal)
-				}
-			}
-			dVal, err := strconv.ParseFloat(fixedCfg.Get("Behavior", "request_delay", "0.2"), 64)
-			if err != nil || dVal < 0 || dVal > 30 {
-				fixedCfg.Set("Behavior", "request_delay", DefaultConfigMap["Behavior"]["request_delay"])
-			}
-			exeP := fixedCfg.Get("General", "executable_path", "")
-			if exeP != "" {
-				if _, err := os.Stat(exeP); os.IsNotExist(err) {
-					fixedCfg.Set("General", "executable_path", "")
+					if sec == "General" && k == "browser" {
+						fixedCfg.Set(sec, k, getFirstInstalledBrowser())
+					} else {
+						fixedCfg.Set(sec, k, defaultVal)
+					}
+				} else if sec == "General" && k == "browser" && !isBrowserInstalled(val) {
+					fixedCfg.Set(sec, k, getFirstInstalledBrowser())
 				}
 			}
 			writeCleanConfigFile(fixedCfg)
@@ -1634,8 +1729,6 @@ func readTextWithEsc(prompt string) (string, bool) {
 	}
 }
 
-// readTextWithEscAndAbort reads a line of text while supporting Esc cancellation and
-// automatically aborting if the browser tab is closed while waiting for input.
 func readTextWithEscAndAbort(prompt string, abortCheckFn func() bool) (string, bool) {
 	fmt.Print(prompt)
 
@@ -1697,8 +1790,6 @@ func readTextWithEscAndAbort(prompt string, abortCheckFn func() bool) (string, b
 	}
 }
 
-// parseLinkSelectionInput parses inputs like "1", "1, 3, 5", "2-6", "1, 3-5, 8", or "A" (all)
-// into a deduplicated 1-based list of link numbers within [1..maxNum].
 func parseLinkSelectionInput(input string, maxNum int) ([]int, error) {
 	trimmed := strings.TrimSpace(input)
 	if trimmed == "" {
@@ -1784,7 +1875,6 @@ func waitForSingleKey(prompt string, validLetters []string, maxNum int, abortChe
 			return ""
 		}
 
-		// If waiting for a potential second digit and the 700ms window expires, submit buffer
 		if buffer != "" && !digitDeadline.IsZero() && time.Now().After(digitDeadline) {
 			fmt.Print("\n")
 			return buffer
@@ -1912,71 +2002,171 @@ func showAboutLicenseScreen() {
 
 func chooseSettingOptionSubmenu(cfg *AppConfig, settingID string, parentPath string) string {
 	meta := SettingsMetadata[settingID]
-	defaultFallback := ""
-	if len(meta.Options) > 0 {
-		defaultFallback = meta.Options[0].Value
+	defaultVal := DefaultConfigMap[meta.Section][meta.Key]
+	if defaultVal == "" && len(meta.Options) > 0 {
+		defaultVal = meta.Options[0].Value
 	}
-	currentVal := strings.ToLower(strings.TrimSpace(cfg.Get(meta.Section, meta.Key, defaultFallback)))
-
-	printAppHeader(fmt.Sprintf("%s / %s", parentPath, meta.Title), true, "")
-
-	infoLines := []string{
-		Bold + TextMain + meta.Title + Reset,
-		TextMuted + meta.Info + Reset,
-		AccentAmber + "Note: " + meta.Warning + Reset,
-	}
-	printPanel(infoLines, "", BorderSubtle, 0, 2)
-
-	cols := []tableCol{
-		{Header: "Key", Width: 6, Justify: "center", NoWrap: true},
-		{Header: "Option", Width: 24, Justify: "left", NoWrap: true},
-		{Header: "Description", Width: 49, Justify: "left", NoWrap: false},
-		{Header: "Status", Width: 14, Justify: "right", NoWrap: true},
+	isBrowserSetting := meta.Section == "General" && meta.Key == "browser"
+	if isBrowserSetting {
+		defaultVal = getFirstInstalledBrowser()
 	}
 
-	var rows []tableRow
-	for idx, opt := range meta.Options {
-		isCur := opt.Value == currentVal
-		keyCell := fmt.Sprintf("%s[%d]%s", Bold+AccentTeal, idx+1, Reset)
-		labelCell := TextMain + opt.Label + Reset
-		if isCur {
-			labelCell = Bold + TextMain + opt.Label + Reset
+	defaultLabel := defaultVal
+	for _, opt := range meta.Options {
+		if opt.Value == defaultVal {
+			defaultLabel = opt.Label
+			break
 		}
-		descCell := TextMuted + opt.Desc + Reset
-		statusCell := ""
-		if isCur {
-			statusCell = Bold + AccentGreen + "● CURRENT" + Reset
-		}
-		rows = append(rows, tableRow{Cells: []string{keyCell, labelCell, descCell, statusCell}})
 	}
 
-	rows = append(rows, tableRow{IsSection: true})
-	rows = append(rows, tableRow{Cells: []string{
-		Bold + AccentAmber + "[Esc]" + Reset,
-		TextMuted + "Cancel" + Reset,
-		TextMuted + "Return to Settings without changing" + Reset,
-		"",
-	}})
+	currentVal := strings.ToLower(strings.TrimSpace(cfg.Get(meta.Section, meta.Key, defaultVal)))
+	warningBanner := ""
 
-	tblLines := renderTable(cols, rows, true, UIWidth-4)
-	printPanel(tblLines, "", BorderSubtle, 0, 1)
-
-	choice := waitForSingleKey(
-		fmt.Sprintf("\n  %sSelect option [1-%d, Esc]: %s", AccentTeal, len(meta.Options), Reset),
-		[]string{"B"},
-		len(meta.Options), nil, true,
-	)
-
-	if idx, err := strconv.Atoi(choice); err == nil && idx >= 1 && idx <= len(meta.Options) {
-		selected := meta.Options[idx-1]
-		cfg.Set(meta.Section, meta.Key, selected.Value)
-		if _, isPersistedSection := DefaultConfigMap[meta.Section][meta.Key]; isPersistedSection {
+	if isBrowserSetting && !isBrowserInstalled(currentVal) {
+		prevLabel := getBrowserLabel(currentVal)
+		fallbackVal := getFirstInstalledBrowser()
+		if isBrowserInstalled(fallbackVal) {
+			currentVal = fallbackVal
+			cfg.Set(meta.Section, meta.Key, currentVal)
 			writeCleanConfigFile(cfg)
+			warningBanner = fmt.Sprintf("%s! %s is no longer installed; switched to %s.%s",
+				AccentAmber, prevLabel, getBrowserLabel(currentVal), Reset)
 		}
-		return fmt.Sprintf("%s✓ Updated '%s' to%s %s%s%s",
-			AccentGreen, meta.Title, Reset, Bold+TextMain, selected.Label, Reset)
 	}
-	return ""
+
+	for {
+		printAppHeader(fmt.Sprintf("%s / %s", parentPath, meta.Title), true, "")
+
+		// High-contrast bold panel title so the setting name stands out clearly
+		infoTitle := Bold + TextMain + meta.Title + Reset
+		infoLines := []string{
+			TextMuted + meta.Info + Reset,
+			AccentAmber + "Note: " + meta.Warning + Reset,
+		}
+		printPanel(infoLines, infoTitle, BorderSubtle, 0, 2)
+
+		if warningBanner != "" {
+			printPanel([]string{"  " + warningBanner}, "", AccentAmber, 0, 1)
+		}
+
+		var cols []tableCol
+		if isBrowserSetting {
+			cols = []tableCol{
+				{Header: "Key", Width: 6, Justify: "center", NoWrap: true},
+				{Header: "Option", Width: 28, Justify: "left", NoWrap: true},
+				{Header: "Availability", Width: 16, Justify: "left", NoWrap: true},
+				{Header: "Description", Width: 0, Justify: "left", NoWrap: false},
+			}
+		} else {
+			cols = []tableCol{
+				{Header: "Key", Width: 6, Justify: "center", NoWrap: true},
+				{Header: "Option", Width: 26, Justify: "left", NoWrap: true},
+				{Header: "Description", Width: 0, Justify: "left", NoWrap: false},
+			}
+		}
+
+		var rows []tableRow
+		for idx, opt := range meta.Options {
+			isCur := opt.Value == currentVal
+			installed := true
+			if isBrowserSetting {
+				installed = isBrowserInstalled(opt.Value)
+			}
+
+			keyCell := fmt.Sprintf("%s[%d]%s", Bold+AccentTeal, idx+1, Reset)
+			if !installed {
+				keyCell = fmt.Sprintf("%s[%d]%s", TextMuted, idx+1, Reset)
+			}
+
+			labelCell := TextMain + opt.Label + Reset
+			if isCur {
+				labelCell = Bold + TextMain + opt.Label + Reset + " " + Bold + AccentGreen + "(CURRENT)" + Reset
+			} else if !installed {
+				labelCell = TextMuted + opt.Label + Reset
+			}
+
+			descCell := TextMuted + opt.Desc + Reset
+
+			if isBrowserSetting {
+				availCell := AccentGreen + "● Available" + Reset
+				if !installed {
+					availCell = AccentCoral + "○ Unavailable" + Reset
+				}
+				rows = append(rows, tableRow{Cells: []string{keyCell, labelCell, availCell, descCell}})
+			} else {
+				rows = append(rows, tableRow{Cells: []string{keyCell, labelCell, descCell}})
+			}
+		}
+
+		rows = append(rows, tableRow{IsSection: true})
+		resetDesc := fmt.Sprintf("%sRestore recommended default (%s)%s", TextMuted, defaultLabel, Reset)
+		if isBrowserSetting {
+			rows = append(rows, tableRow{Cells: []string{
+				Bold + AccentLavender + "[R]" + Reset,
+				TextMain + "Reset to Default" + Reset,
+				"",
+				resetDesc,
+			}})
+			rows = append(rows, tableRow{Cells: []string{
+				Bold + AccentAmber + "[Esc]" + Reset,
+				TextMuted + "Cancel" + Reset,
+				"",
+				fmt.Sprintf("%sReturn to Settings (keep %s)%s", TextMuted, getBrowserLabel(currentVal), Reset),
+			}})
+		} else {
+			rows = append(rows, tableRow{Cells: []string{
+				Bold + AccentLavender + "[R]" + Reset,
+				TextMain + "Reset to Default" + Reset,
+				resetDesc,
+			}})
+			rows = append(rows, tableRow{Cells: []string{
+				Bold + AccentAmber + "[Esc]" + Reset,
+				TextMuted + "Cancel" + Reset,
+				TextMuted + "Return to Settings without changing" + Reset,
+			}})
+		}
+
+		optionsTitle := TextMuted + "Select an Option" + Reset
+		tblLines := renderTable(cols, rows, false, UIWidth-4)
+		printPanel(tblLines, optionsTitle, BorderSubtle, 0, 1)
+
+		choice := waitForSingleKey(
+			fmt.Sprintf("\n  %sSelect option [1-%d, R, Esc]: %s", AccentTeal, len(meta.Options), Reset),
+			[]string{"R", "B"},
+			len(meta.Options), nil, true,
+		)
+
+		if choice == "ESC" || choice == "B" || choice == "" {
+			return ""
+		}
+
+		if choice == "R" {
+			cfg.Set(meta.Section, meta.Key, defaultVal)
+			if _, isPersistedSection := DefaultConfigMap[meta.Section][meta.Key]; isPersistedSection {
+				writeCleanConfigFile(cfg)
+			}
+			return fmt.Sprintf("%s✓ Reset '%s' to recommended default (%s)%s",
+				AccentGreen, meta.Title, Bold+TextMain+defaultLabel+Reset+AccentGreen, Reset)
+		}
+
+		if idx, err := strconv.Atoi(choice); err == nil && idx >= 1 && idx <= len(meta.Options) {
+			selected := meta.Options[idx-1]
+			if isBrowserSetting && !isBrowserInstalled(selected.Value) {
+				warningBanner = fmt.Sprintf("%s! %s is not installed on this PC. Please select an available browser (or press Esc to keep %s).%s",
+					AccentAmber, selected.Label, getBrowserLabel(currentVal), Reset)
+				continue
+			}
+			cfg.Set(meta.Section, meta.Key, selected.Value)
+			if _, isPersistedSection := DefaultConfigMap[meta.Section][meta.Key]; isPersistedSection {
+				writeCleanConfigFile(cfg)
+			}
+			return fmt.Sprintf("%s✓ Updated '%s' to%s %s%s%s",
+				AccentGreen, meta.Title, Reset, Bold+TextMain, selected.Label, Reset)
+		}
+
+		warningBanner = fmt.Sprintf("%s! Invalid option [%s]. Please select an option between [1] and [%d] (or R to reset).%s",
+			AccentAmber, choice, len(meta.Options), Reset)
+	}
 }
 
 func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
@@ -1984,6 +2174,19 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 	settingsPath := fmt.Sprintf("%s / Settings", parentPath)
 
 	for {
+		// Ensure the configured browser is still installed; if uninstalled, fall back cleanly.
+		curB := strings.ToLower(strings.TrimSpace(cfg.Get("General", "browser", "chrome")))
+		if !isBrowserInstalled(curB) {
+			fallbackB := getFirstInstalledBrowser()
+			if isBrowserInstalled(fallbackB) {
+				prevLabel := getBrowserLabel(curB)
+				cfg.Set("General", "browser", fallbackB)
+				writeCleanConfigFile(cfg)
+				statusBanner = fmt.Sprintf("%s! %s is not installed; automatically switched to %s.%s",
+					AccentAmber, prevLabel, getBrowserLabel(fallbackB), Reset)
+			}
+		}
+
 		printAppHeader(settingsPath, true, "")
 
 		if statusBanner != "" {
@@ -2003,7 +2206,13 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 
 		var rows []tableRow
 
-		// 1. Browser
+		// ── GENERAL ── (Merged into top heavy header rule by renderTable)
+		rows = append(rows, tableRow{
+			IsSection:    true,
+			SectionTitle: TextMuted + "General" + Reset,
+		})
+
+		// [1] Web Browser
 		bVal := strings.ToUpper(cfg.Get("General", "browser", "chrome"))
 		rows = append(rows, tableRow{Cells: []string{
 			Bold + AccentTeal + "[1]" + Reset,
@@ -2012,7 +2221,7 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 			TextMuted + "Chrome, Edge, Brave, Chromium" + Reset,
 		}})
 
-		// 2. Debug
+		// [2] Debug Logging Mode
 		dbgOn := cfg.GetBool("General", "debug_mode", false)
 		dbgVal := Bold + TextMain + "OFF" + Reset
 		dbgNote := TextMuted + "Clean UI (Recommended)" + Reset
@@ -2027,7 +2236,13 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 			dbgNote,
 		}})
 
-		// 3. Resolve Mode
+		// ── BEHAVIOR ──
+		rows = append(rows, tableRow{
+			IsSection:    true,
+			SectionTitle: TextMuted + "Behavior" + Reset,
+		})
+
+		// [3] Link Resolution Method
 		invis := cfg.Get("Behavior", "resolve_mode", "invisible") == "invisible"
 		resVal := Bold + AccentLavender + "SINGLE TAB" + Reset
 		resNote := TextMuted + "One Dark Background Tab" + Reset
@@ -2042,67 +2257,7 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 			resNote,
 		}})
 
-		// 4. Save to .txt File
-		saveFileOn := cfg.GetBool("Output", "save_to_file", true)
-		saveFileVal := Bold + AccentAmber + "NO" + Reset
-		saveFileNote := AccentAmber + "Console & Clipboard only (No .txt)" + Reset
-		if saveFileOn {
-			saveFileVal = Bold + AccentGreen + "YES" + Reset
-			saveFileNote = TextMuted + "Save .txt files to disk (Recommended)" + Reset
-		}
-		rows = append(rows, tableRow{Cells: []string{
-			Bold + AccentTeal + "[4]" + Reset,
-			TextMain + "Save URLs to .txt File" + Reset,
-			saveFileVal,
-			saveFileNote,
-		}})
-
-		// 5. Clipboard
-		clipOn := cfg.GetBool("Output", "copy_to_clipboard", false)
-		clipVal := Bold + TextMain + "NO" + Reset
-		clipNote := TextMuted + "Manual copy via [C] (Recommended)" + Reset
-		if clipOn {
-			clipVal = Bold + AccentGreen + "YES" + Reset
-			clipNote = AccentAmber + "Auto-copies & overwrites Clipboard" + Reset
-		}
-		rows = append(rows, tableRow{Cells: []string{
-			Bold + AccentTeal + "[5]" + Reset,
-			TextMain + "Auto-Copy URLs to Clipboard" + Reset,
-			clipVal,
-			clipNote,
-		}})
-
-		// 6. Container Title in Filename
-		titleOn := cfg.GetBool("Output", "include_container_title_in_filename", true)
-		titleVal := Bold + AccentCoral + "NO" + Reset
-		titleNote := AccentCoral + "Warning: Overwrites previous host file!" + Reset
-		if titleOn {
-			titleVal = Bold + AccentGreen + "YES" + Reset
-			titleNote = TextMuted + "'<Title>_<Host>.txt' (Recommended)" + Reset
-		}
-		rows = append(rows, tableRow{Cells: []string{
-			Bold + AccentTeal + "[6]" + Reset,
-			TextMain + "Include Container Title in File" + Reset,
-			titleVal,
-			titleNote,
-		}})
-
-		// 7. Session Mode
-		keepOn := cfg.GetBool("Session", "keep_session_across_containers", true)
-		keepVal := Bold + AccentAmber + "RESET EACH" + Reset
-		keepNote := AccentAmber + "Forces new Captcha on every URL" + Reset
-		if keepOn {
-			keepVal = Bold + AccentGreen + "KEEP ALIVE" + Reset
-			keepNote = TextMuted + "Remembers solved Captchas while open" + Reset
-		}
-		rows = append(rows, tableRow{Cells: []string{
-			Bold + AccentTeal + "[7]" + Reset,
-			TextMain + "Session Mode on New Container" + Reset,
-			keepVal,
-			keepNote,
-		}})
-
-		// 8. Skip Offline
+		// [4] Skip Offline / Dead Links
 		skipOn := cfg.GetBool("Behavior", "skip_offline_links", false)
 		skipVal := Bold + TextMain + "NO" + Reset
 		skipNote := TextMuted + "Decrypts all links (Recommended)" + Reset
@@ -2111,19 +2266,91 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 			skipNote = AccentAmber + "Skips links marked Red" + Reset
 		}
 		rows = append(rows, tableRow{Cells: []string{
-			Bold + AccentTeal + "[8]" + Reset,
+			Bold + AccentTeal + "[4]" + Reset,
 			TextMain + "Skip Offline / Dead Links" + Reset,
 			skipVal,
 			skipNote,
 		}})
 
-		// 9. Save Directory
+		// ── OUTPUT ──
+		rows = append(rows, tableRow{
+			IsSection:    true,
+			SectionTitle: TextMuted + "Output" + Reset,
+		})
+
+		// [5] Save URLs to .txt File
+		saveFileOn := cfg.GetBool("Output", "save_to_file", true)
+		saveFileVal := Bold + AccentAmber + "NO" + Reset
+		saveFileNote := AccentAmber + "Console & Clipboard only (No .txt)" + Reset
+		if saveFileOn {
+			saveFileVal = Bold + AccentGreen + "YES" + Reset
+			saveFileNote = TextMuted + "Save .txt files to disk (Recommended)" + Reset
+		}
+		rows = append(rows, tableRow{Cells: []string{
+			Bold + AccentTeal + "[5]" + Reset,
+			TextMain + "Save URLs to .txt File" + Reset,
+			saveFileVal,
+			saveFileNote,
+		}})
+
+		// [6] Auto-Copy URLs to Clipboard
+		clipOn := cfg.GetBool("Output", "copy_to_clipboard", false)
+		clipVal := Bold + TextMain + "NO" + Reset
+		clipNote := TextMuted + "Manual copy via [C] (Recommended)" + Reset
+		if clipOn {
+			clipVal = Bold + AccentGreen + "YES" + Reset
+			clipNote = AccentAmber + "Auto-copies & overwrites Clipboard" + Reset
+		}
+		rows = append(rows, tableRow{Cells: []string{
+			Bold + AccentTeal + "[6]" + Reset,
+			TextMain + "Auto-Copy URLs to Clipboard" + Reset,
+			clipVal,
+			clipNote,
+		}})
+
+		// [7] Include Container Title in File
+		titleOn := cfg.GetBool("Output", "include_container_title_in_filename", true)
+		titleVal := Bold + AccentCoral + "NO" + Reset
+		titleNote := AccentCoral + "Warning: Overwrites previous host file!" + Reset
+		if titleOn {
+			titleVal = Bold + AccentGreen + "YES" + Reset
+			titleNote = TextMuted + "'<Title>_<Host>.txt' (Recommended)" + Reset
+		}
+		rows = append(rows, tableRow{Cells: []string{
+			Bold + AccentTeal + "[7]" + Reset,
+			TextMain + "Include Container Title in File" + Reset,
+			titleVal,
+			titleNote,
+		}})
+
+		// [8] Change Save Directory
 		saveDir := cfg.Get("Output", "save_directory", "./decrypted_links")
 		rows = append(rows, tableRow{Cells: []string{
-			Bold + AccentTeal + "[9]" + Reset,
+			Bold + AccentTeal + "[8]" + Reset,
 			TextMain + "Change Save Directory" + Reset,
 			AccentTeal + saveDir + Reset,
 			TextMuted + "Output folder for .txt files" + Reset,
+		}})
+
+		// ── SESSION ──
+		rows = append(rows, tableRow{
+			IsSection:    true,
+			SectionTitle: TextMuted + "Session" + Reset,
+		})
+
+		// [9] Session Mode on New Container
+		keepOn := cfg.GetBool("Session", "keep_session_across_containers", true)
+		keepVal := Bold + AccentAmber + "RESET EACH" + Reset
+		keepNote := AccentAmber + "Forces new Captcha on every URL" + Reset
+		if keepOn {
+			keepVal = Bold + AccentGreen + "KEEP ALIVE" + Reset
+			keepNote = TextMuted + "Remembers solved Captchas while open" + Reset
+		}
+		rows = append(rows, tableRow{Cells: []string{
+			Bold + AccentTeal + "[9]" + Reset,
+			TextMain + "Session Mode on New Container" + Reset,
+			keepVal,
+			keepNote,
 		}})
 
 		totalSettings := 9
@@ -2180,8 +2407,9 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 			"",
 		}})
 
+		panelTitle := Bold + TextMain + "Application Settings" + Reset + TextMuted + " (Select a number to customize)" + Reset
 		tblLines := renderTable(cols, rows, false, UIWidth-4)
-		printPanel(tblLines, "", BorderSubtle, 0, 1)
+		printPanel(tblLines, panelTitle, BorderSubtle, 0, 1)
 
 		key := waitForSingleKey(
 			fmt.Sprintf("\n  %sSelect a setting [1-%d, R, E, Esc]: %s", AccentTeal, totalSettings, Reset),
@@ -2196,16 +2424,25 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 			if msg != "" {
 				statusBanner = msg
 			}
-		} else if key == "9" {
+		} else if key == "8" {
 			printAppHeader(fmt.Sprintf("%s / Save Directory", settingsPath), true, "")
 			absSaveDir := resolveSaveDir(cfg)
+			defaultSaveDir := DefaultConfigMap["Output"]["save_directory"]
+			dirTitle := Bold + TextMain + "Change Save Directory" + Reset
 			dirPanel := []string{
-				TextMuted + "Current Folder:" + Reset + "  " + Bold + AccentTeal + absSaveDir + Reset,
-				TextMuted + "Instructions  :" + Reset + "  Type or paste a new folder path and press " + Bold + AccentGreen + "Enter" + Reset + ", or press " + Bold + AccentAmber + "Esc" + Reset + " to cancel.",
+				TextMuted + "Current Folder :" + Reset + "  " + Bold + AccentTeal + absSaveDir + Reset,
+				TextMuted + "Default Folder :" + Reset + "  " + TextMain + defaultSaveDir + Reset,
+				TextMuted + "Instructions   :" + Reset + "  Type or paste a new folder path and press " + Bold + AccentGreen + "Enter" + Reset + ",",
+				"                  type " + Bold + AccentLavender + "R" + Reset + " to reset to default, or press " + Bold + AccentAmber + "Esc" + Reset + " to cancel.",
 			}
-			printPanel(dirPanel, "", BorderSubtle, 1, 2)
-			newDir, ok := readTextWithEsc(fmt.Sprintf("\n  %sNew folder path (or Esc to cancel): %s", AccentTeal, Reset))
-			if ok && newDir != "" {
+			printPanel(dirPanel, dirTitle, BorderSubtle, 1, 2)
+			newDir, ok := readTextWithEsc(fmt.Sprintf("\n  %sNew folder path (or R to reset, Esc to cancel): %s", AccentTeal, Reset))
+			if ok && strings.EqualFold(newDir, "R") {
+				cfg.Set("Output", "save_directory", defaultSaveDir)
+				writeCleanConfigFile(cfg)
+				statusBanner = fmt.Sprintf("%s✓ Reset 'Save Directory' to recommended default (%s)%s",
+					AccentGreen, Bold+TextMain+defaultSaveDir+Reset+AccentGreen, Reset)
+			} else if ok && newDir != "" {
 				cfg.Set("Output", "save_directory", newDir)
 				writeCleanConfigFile(cfg)
 				statusBanner = fmt.Sprintf("%s✓ Save directory updated to:%s %s%s%s", AccentGreen, Reset, Bold+TextMain, newDir, Reset)
@@ -2413,8 +2650,6 @@ func killProcessTreeNative(rootPID int) {
 		}
 	}
 
-	// If rootPID is still alive in the process table, verify it is actually a browser executable
-	// so we never terminate an unrelated system or user process due to Windows PID reuse.
 	if rootName, exists := procNames[uint32(rootPID)]; exists {
 		if !isBrowserProcessName(rootName) {
 			return
@@ -2535,64 +2770,6 @@ func isPageClosed(b *rod.Browser, p *rod.Page) bool {
 	return true
 }
 
-func resolveBrowserExecutable(choice string, customExe string) string {
-	if customExe != "" {
-		if _, err := os.Stat(customExe); err == nil {
-			return customExe
-		}
-	}
-
-	pf := os.Getenv("ProgramFiles")
-	pfx86 := os.Getenv("ProgramFiles(x86)")
-	localApp := os.Getenv("LocalAppData")
-
-	var candidates []string
-
-	switch choice {
-	case "brave":
-		candidates = []string{
-			filepath.Join(pf, `BraveSoftware\Brave-Browser\Application\brave.exe`),
-			filepath.Join(pfx86, `BraveSoftware\Brave-Browser\Application\brave.exe`),
-			filepath.Join(localApp, `BraveSoftware\Brave-Browser\Application\brave.exe`),
-		}
-	case "msedge":
-		candidates = []string{
-			filepath.Join(pf, `Microsoft\Edge\Application\msedge.exe`),
-			filepath.Join(pfx86, `Microsoft\Edge\Application\msedge.exe`),
-			filepath.Join(localApp, `Microsoft\Edge\Application\msedge.exe`),
-		}
-	case "chromium":
-		candidates = []string{
-			filepath.Join(localApp, `Chromium\Application\chrome.exe`),
-			filepath.Join(pf, `Chromium\Application\chrome.exe`),
-			filepath.Join(pfx86, `Chromium\Application\chrome.exe`),
-			filepath.Join(pf, `Google\Chrome\Application\chrome.exe`),
-			filepath.Join(pfx86, `Google\Chrome\Application\chrome.exe`),
-		}
-	default:
-		candidates = []string{
-			filepath.Join(pf, `Google\Chrome\Application\chrome.exe`),
-			filepath.Join(pfx86, `Google\Chrome\Application\chrome.exe`),
-			filepath.Join(localApp, `Google\Chrome\Application\chrome.exe`),
-			filepath.Join(pf, `Microsoft\Edge\Application\msedge.exe`),
-			filepath.Join(pfx86, `Microsoft\Edge\Application\msedge.exe`),
-		}
-	}
-
-	for _, c := range candidates {
-		if c != "" {
-			if _, err := os.Stat(c); err == nil {
-				return c
-			}
-		}
-	}
-
-	if path, has := launcher.LookPath(); has {
-		return path
-	}
-	return ""
-}
-
 func attachInitScriptToPage(p *rod.Page) {
 	if p == nil {
 		return
@@ -2604,6 +2781,16 @@ func attachInitScriptToPage(p *rod.Page) {
 
 func ensureBrowserSession(session *SessionHolder, cfg *AppConfig) (*rod.Browser, *rod.Page, error) {
 	desiredBrowser := strings.ToLower(strings.TrimSpace(cfg.Get("General", "browser", "chrome")))
+	if !isBrowserInstalled(desiredBrowser) {
+		fallbackB := getFirstInstalledBrowser()
+		if isBrowserInstalled(fallbackB) {
+			logMsg(fmt.Sprintf("%s is not installed on this PC; falling back to %s...", getBrowserLabel(desiredBrowser), getBrowserLabel(fallbackB)), "WARN", cfg)
+			desiredBrowser = fallbackB
+			cfg.Set("General", "browser", desiredBrowser)
+			writeCleanConfigFile(cfg)
+		}
+	}
+
 	keepSess := cfg.GetBool("Session", "keep_session_across_containers", true)
 
 	if isBrowserAlive(session) && session.BrowserName != desiredBrowser {
@@ -2611,15 +2798,14 @@ func ensureBrowserSession(session *SessionHolder, cfg *AppConfig) (*rod.Browser,
 	}
 
 	if !isBrowserAlive(session) {
-		customExe := strings.TrimSpace(cfg.Get("General", "executable_path", ""))
-		exePath := resolveBrowserExecutable(desiredBrowser, customExe)
+		exePath := findInstalledBrowserPath(desiredBrowser)
 		if exePath == "" {
 			return nil, nil, errors.New("no compatible browser (Chrome, Edge, Brave, Chromium) found on this PC")
 		}
 
-		profileDir := resolveProfileDir(cfg)
+		profileDir := resolveProfileDir()
 
-		logMsg(fmt.Sprintf("Launching Browser (%s)...", exePath), "INFO", cfg)
+		logMsg(fmt.Sprintf("Launching %s (%s)...", getBrowserLabel(desiredBrowser), exePath), "INFO", cfg)
 
 		newLauncher := func() *launcher.Launcher {
 			return launcher.New().
@@ -2738,10 +2924,6 @@ func ensureBrowserSession(session *SessionHolder, cfg *AppConfig) (*rod.Browser,
 				}
 
 			case "HARVEST_LINKS":
-				// During Step 1/2 (clicking buttons on the container tab to harvest /Link/ URLs),
-				// respond with 204 No Content to document navigations so the container tab stays locked.
-				// During Step 2/2 (RESOLVE_LINKS), this lock is disabled so Single Tab Mode's workerPage
-				// can freely navigate through /Link/ -> /Go/ without getting a 204!
 				if h.Request.Type() == proto.NetworkResourceTypeDocument {
 					if strings.Contains(urlLower, "/link/") || strings.Contains(urlLower, "/go/") || strings.Contains(urlLower, "/container/") {
 						h.Response.SetHeader("Content-Type", "text/plain")
@@ -3641,8 +3823,6 @@ func promptIndividualLinkSelection(
 			warningMsg = ""
 		}
 
-		// totalInnerWidth = UIWidth - 4 = 104. With 4 columns, separator overhead = (3*4)-1 = 11,
-		// so column widths sum to 93 (6 + 16 + 59 + 12 = 93) giving 59 full chars for Filename!
 		const filenameColWidth = 59
 		cols := []tableCol{
 			{Header: "Key", Width: 6, Justify: "center", NoWrap: true},
@@ -4212,7 +4392,7 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 		}
 
 		skipOffline := cfg.GetBool("Behavior", "skip_offline_links", false)
-		reqDelay := cfg.GetFloat("Behavior", "request_delay", 0.2)
+		reqDelay := DefaultRequestDelay
 		copyClip := cfg.GetBool("Output", "copy_to_clipboard", false)
 		lastActionBanners = nil
 		lastDecryptedBatches = nil
@@ -4233,8 +4413,6 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 			targetHost := job.Host
 			selectedRows := job.Rows
 
-			// Apply skip_offline_links only on bulk host selection (when the user explicitly
-			// picked specific links via [L], respect their exact selection).
 			if skipOffline && !isCustomLinkSelection {
 				var filtered []RowInfo
 				for _, r := range selectedRows {
@@ -4280,8 +4458,6 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 						browserClosedDuringBatch = true
 						break
 					}
-					// If this row was already fully decrypted earlier in the session,
-					// we don't even need to re-harvest its intermediate /Link/ URL.
 					if _, alreadyDecrypted := decryptedRowURLs[row.Index]; alreadyDecrypted {
 						harvestedLinks = append(harvestedLinks, harvestedItem{row.Index, row.Filename, "CACHED"})
 						renderProgressBarLine(idx+1, len(selectedRows), idx+1)
@@ -4365,7 +4541,6 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 					browserClosedDuringBatch = true
 					break
 				}
-				// Reuse already-resolved URL if decrypted earlier in this session
 				if cachedFinal, ok := decryptedRowURLs[item.RowIndex]; ok && cachedFinal != "" {
 					printResolvedItem(i+1, len(harvestedLinks), item.Filename, cachedFinal, true)
 					extractedForHost = append(extractedForHost, ExtractedURL{item.Filename, cachedFinal})
@@ -4434,8 +4609,6 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 
 			if len(extractedForHost) > 0 {
 				totalHostRows := len(hostsMap[targetHost])
-				// Build cumulative decrypted URLs for this host in container order so partial
-				// selections via [L] merge into the host's .txt file instead of overwriting it.
 				var cumulativeForHost []ExtractedURL
 				for idxRow, r := range hostsMap[targetHost] {
 					if u, ok := decryptedRowURLs[r.Index]; ok && u != "" {
@@ -4460,8 +4633,6 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 			}
 		}
 
-		// Perform automatic clipboard copy once across the entire batch so multi-host selections
-		// via [L] or [A] copy all extracted URLs together instead of overwriting per host.
 		if copyClip && len(allBatchURLsForClipboard) > 0 {
 			if copyTextToClipboard(strings.Join(allBatchURLsForClipboard, "\n")) {
 				lastActionBanners = append(lastActionBanners,
