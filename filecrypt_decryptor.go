@@ -22,7 +22,10 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -58,6 +61,8 @@ const (
 	AppVersion          = "v2.0.0"
 	AppAuthor           = "ArvindSaini978"
 	AppRepoURL          = "https://github.com/ArvindSaini978/Filecrypt-Decryptor"
+	AppReleasesURL      = "https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases"
+	AppLatestReleaseAPI = "https://api.github.com/repos/ArvindSaini978/Filecrypt-Decryptor/releases/latest"
 	AppGithubProfile    = "https://github.com/ArvindSaini978"
 	AppLicense          = "GPL-3.0 License"
 	AppLicenseURL       = "https://github.com/ArvindSaini978/Filecrypt-Decryptor/blob/master/LICENSE"
@@ -233,6 +238,523 @@ func getBrowserLabel(val string) string {
 	default:
 		return strings.ToUpper(val)
 	}
+}
+
+// ==============================================================================
+// GITHUB RELEASES UPDATE CHECKER & SHA-256 VERIFIED AUTO-UPDATER
+// ==============================================================================
+
+type GitHubAsset struct {
+	Name               string `json:"name"`
+	Size               int64  `json:"size"`
+	BrowserDownloadURL string `json:"browser_download_url"`
+}
+
+type GitHubReleaseResponse struct {
+	TagName     string        `json:"tag_name"`
+	Name        string        `json:"name"`
+	HTMLURL     string        `json:"html_url"`
+	PublishedAt string        `json:"published_at"`
+	Assets      []GitHubAsset `json:"assets"`
+}
+
+type UpdateInfo struct {
+	Checked         bool
+	Available       bool
+	LatestVersion   string
+	ReleaseTitle    string
+	ReleaseDate     string
+	ReleasePageURL  string
+	AssetName       string
+	AssetURL        string
+	AssetSize       int64
+	ChecksumFileURL string
+	LastError       string
+}
+
+var (
+	updateMu         sync.RWMutex
+	cachedUpdateInfo UpdateInfo
+)
+
+func getExpectedReleaseAssetName() string {
+	switch runtime.GOARCH {
+	case "arm64":
+		return "FilecryptDecryptor-arm64.exe"
+	case "386":
+		return "FilecryptDecryptor-x86.exe"
+	default:
+		return "FilecryptDecryptor-x64.exe"
+	}
+}
+
+func parseSemverParts(v string) [3]int {
+	var parts [3]int
+	clean := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(v)), "v")
+	if idx := strings.IndexAny(clean, "-+"); idx != -1 {
+		clean = clean[:idx]
+	}
+	segs := strings.Split(clean, ".")
+	for i := 0; i < 3 && i < len(segs); i++ {
+		if n, err := strconv.Atoi(strings.TrimSpace(segs[i])); err == nil {
+			parts[i] = n
+		}
+	}
+	return parts
+}
+
+func isRemoteVersionNewer(localVer, remoteVer string) bool {
+	l := parseSemverParts(localVer)
+	r := parseSemverParts(remoteVer)
+	for i := 0; i < 3; i++ {
+		if r[i] > l[i] {
+			return true
+		}
+		if r[i] < l[i] {
+			return false
+		}
+	}
+	return false
+}
+
+func cleanupOldExecutableArtifact() {
+	exePath, err := os.Executable()
+	if err != nil || exePath == "" {
+		return
+	}
+	_ = os.Remove(exePath + ".old")
+	_ = os.Remove(exePath + ".tmp")
+}
+
+func checkGitHubForUpdates(timeout time.Duration) UpdateInfo {
+	info := UpdateInfo{
+		Checked:        true,
+		ReleasePageURL: AppReleasesURL,
+		AssetName:      getExpectedReleaseAssetName(),
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, "GET", AppLatestReleaseAPI, nil)
+	if err != nil {
+		info.LastError = err.Error()
+		setUpdateInfo(info)
+		return info
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", fmt.Sprintf("Filecrypt-Decryptor/%s", AppVersion))
+
+	client := &http.Client{
+		Timeout:   timeout,
+		Transport: sharedHTTPTransport,
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		info.LastError = "Could not reach GitHub Releases API"
+		setUpdateInfo(info)
+		return info
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		info.LastError = fmt.Sprintf("GitHub API returned HTTP %d", resp.StatusCode)
+		setUpdateInfo(info)
+		return info
+	}
+
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+	if err != nil {
+		info.LastError = "Failed reading GitHub API response"
+		setUpdateInfo(info)
+		return info
+	}
+
+	var rel GitHubReleaseResponse
+	if err := json.Unmarshal(bodyBytes, &rel); err != nil {
+		info.LastError = "Invalid JSON from GitHub Releases API"
+		setUpdateInfo(info)
+		return info
+	}
+
+	tag := strings.TrimSpace(rel.TagName)
+	if tag == "" {
+		info.LastError = "No release tag found"
+		setUpdateInfo(info)
+		return info
+	}
+
+	info.LatestVersion = tag
+	info.ReleaseTitle = strings.TrimSpace(rel.Name)
+	if info.ReleaseTitle == "" {
+		info.ReleaseTitle = AppTitle + " " + tag
+	}
+	if strings.TrimSpace(rel.HTMLURL) != "" {
+		info.ReleasePageURL = strings.TrimSpace(rel.HTMLURL)
+	}
+	if len(rel.PublishedAt) >= 10 {
+		info.ReleaseDate = rel.PublishedAt[:10]
+	}
+
+	expectedAsset := getExpectedReleaseAssetName()
+	for _, a := range rel.Assets {
+		nameLower := strings.ToLower(strings.TrimSpace(a.Name))
+		if strings.EqualFold(a.Name, expectedAsset) {
+			info.AssetName = a.Name
+			info.AssetURL = a.BrowserDownloadURL
+			info.AssetSize = a.Size
+		} else if nameLower == "sha256sums.txt" {
+			info.ChecksumFileURL = a.BrowserDownloadURL
+		}
+	}
+
+	info.Available = isRemoteVersionNewer(AppVersion, tag)
+	setUpdateInfo(info)
+	return info
+}
+
+var updateCheckRunning bool
+
+func getUpdateCachePath() string {
+	return filepath.Join(AppDataDir, "update_cache.json")
+}
+
+func saveUpdateCacheToDisk(info UpdateInfo) {
+	if AppDataDir == "" || info.LastError != "" || info.LatestVersion == "" {
+		return
+	}
+	if data, err := json.MarshalIndent(info, "", "  "); err == nil {
+		_ = os.WriteFile(getUpdateCachePath(), data, 0644)
+	}
+}
+
+func loadUpdateCacheFromDisk(cfg *AppConfig) {
+	if !cfg.GetBool("General", "check_for_updates", true) {
+		return
+	}
+	raw, err := os.ReadFile(getUpdateCachePath())
+	if err != nil {
+		return
+	}
+	var cached UpdateInfo
+	if err := json.Unmarshal(raw, &cached); err != nil || cached.LatestVersion == "" {
+		return
+	}
+	cached.Available = isRemoteVersionNewer(AppVersion, cached.LatestVersion)
+	cached.Checked = true
+	cached.LastError = ""
+	if !cached.Available {
+		_ = os.Remove(getUpdateCachePath())
+	}
+	updateMu.Lock()
+	cachedUpdateInfo = cached
+	updateMu.Unlock()
+}
+
+func setUpdateInfo(info UpdateInfo) {
+	updateMu.Lock()
+	cachedUpdateInfo = info
+	updateMu.Unlock()
+	if info.Checked && info.LastError == "" && info.LatestVersion != "" {
+		saveUpdateCacheToDisk(info)
+	}
+}
+
+func getUpdateInfo() UpdateInfo {
+	updateMu.RLock()
+	defer updateMu.RUnlock()
+	return cachedUpdateInfo
+}
+
+func startBackgroundUpdateCheckIfEnabled(cfg *AppConfig) {
+	if !cfg.GetBool("General", "check_for_updates", true) {
+		return
+	}
+
+	updateMu.Lock()
+	if updateCheckRunning {
+		updateMu.Unlock()
+		return
+	}
+	updateCheckRunning = true
+	updateMu.Unlock()
+
+	go func() {
+		defer func() {
+			updateMu.Lock()
+			updateCheckRunning = false
+			updateMu.Unlock()
+		}()
+
+		res := checkGitHubForUpdates(3500 * time.Millisecond)
+		for retry := 1; retry <= 2 && res.LastError != ""; retry++ {
+			time.Sleep(3 * time.Second)
+			res = checkGitHubForUpdates(5 * time.Second)
+		}
+	}()
+}
+
+func fetchExpectedSHA256FromSums(checksumURL, targetAssetName string) (string, error) {
+	if checksumURL == "" {
+		return "", errors.New("SHA256SUMS.txt asset was not found on the GitHub release")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, "GET", checksumURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", fmt.Sprintf("Filecrypt-Decryptor/%s", AppVersion))
+
+	client := &http.Client{
+		Timeout:   15 * time.Second,
+		Transport: sharedHTTPTransport,
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("failed to download SHA256SUMS.txt: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("SHA256SUMS.txt returned HTTP %d", resp.StatusCode)
+	}
+
+	rawBytes, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return "", err
+	}
+
+	lines := strings.Split(string(rawBytes), "\n")
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(strings.TrimPrefix(rawLine, "\ufeff"))
+		if line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) >= 2 {
+			hashCandidate := strings.ToLower(strings.TrimSpace(fields[0]))
+			fileCandidate := strings.TrimLeft(strings.TrimSpace(fields[len(fields)-1]), "*./\\")
+			if strings.EqualFold(fileCandidate, targetAssetName) && len(hashCandidate) == 64 {
+				return hashCandidate, nil
+			}
+		}
+	}
+
+	return "", fmt.Errorf("hash for '%s' not found in SHA256SUMS.txt", targetAssetName)
+}
+
+func renderUpdateDownloadProgress(downloadedBytes, totalBytes int64, frameIdx int) {
+	pct := int64(0)
+	if totalBytes > 0 {
+		pct = (downloadedBytes * 100) / totalBytes
+		if pct > 100 {
+			pct = 100
+		}
+	}
+	barWidth := 34
+	filled := 0
+	if totalBytes > 0 {
+		filled = int((downloadedBytes * int64(barWidth)) / totalBytes)
+		if filled > barWidth {
+			filled = barWidth
+		}
+	}
+
+	spin := AccentTeal + spinnerFrames[frameIdx%len(spinnerFrames)] + Reset
+	barColor := AccentTeal
+	if totalBytes > 0 && downloadedBytes >= totalBytes {
+		spin = AccentGreen + "✓" + Reset
+		barColor = AccentGreen
+	}
+
+	bar := barColor + strings.Repeat("━", filled) + Reset + BorderSubtle + strings.Repeat("━", barWidth-filled) + Reset
+	dlMB := float64(downloadedBytes) / (1024 * 1024)
+	totMB := float64(totalBytes) / (1024 * 1024)
+	if totalBytes > 0 {
+		fmt.Printf("\r  %s  %sDownloading Update%s %s %s%3d%%%s %s(%.1f / %.1f MB)%s",
+			spin, TextMain, Reset, bar, AccentTeal, pct, Reset, TextMuted, dlMB, totMB, Reset)
+	} else {
+		fmt.Printf("\r  %s  %sDownloading Update...%s %s(%.1f MB)%s",
+			spin, TextMain, Reset, TextMuted, dlMB, Reset)
+	}
+}
+
+func checkDirectoryWriteAccess(dir string) error {
+	probeFile := filepath.Join(dir, fmt.Sprintf(".update_write_test_%d.tmp", os.Getpid()))
+	f, err := os.OpenFile(probeFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		return err
+	}
+	_ = f.Close()
+	_ = os.Remove(probeFile)
+	return nil
+}
+
+func performInAppUpdate(upInfo UpdateInfo) (bool, string) {
+	if upInfo.AssetURL == "" {
+		return false, "Direct executable asset was not found on this GitHub release. Please press [G] to download from GitHub."
+	}
+
+	exePath, err := os.Executable()
+	if err != nil || exePath == "" {
+		return false, "Could not determine current executable path. Please press [G] to download from GitHub."
+	}
+	if resolved, err := filepath.EvalSymlinks(exePath); err == nil && resolved != "" {
+		exePath = resolved
+	}
+	exeDir := filepath.Dir(exePath)
+
+	// 1. Verify write permission in the executable's directory before downloading
+	if err := checkDirectoryWriteAccess(exeDir); err != nil {
+		return false, "No write access to the application folder (Protected Directory). Please press [G] to download from GitHub."
+	}
+
+	fmt.Printf("\n  %s⠋%s  %sFetching official SHA-256 checksum from SHA256SUMS.txt...%s\n",
+		AccentTeal, Reset, TextMain, Reset)
+
+	expectedHash, err := fetchExpectedSHA256FromSums(upInfo.ChecksumFileURL, upInfo.AssetName)
+	if err != nil {
+		return false, fmt.Sprintf("Could not verify SHA256SUMS.txt (%v). Please press [G] to download from GitHub.", err)
+	}
+
+	fmt.Printf("  %s✓%s  %sExpected SHA-256:%s %s%s%s\n\n",
+		AccentGreen, Reset, TextMuted, Reset, AccentLavender, expectedHash, Reset)
+
+	// 2. Download the new executable to .tmp while computing SHA-256 on the fly
+	tmpPath := exePath + ".tmp"
+	_ = os.Remove(tmpPath)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, "GET", upInfo.AssetURL, nil)
+	if err != nil {
+		return false, fmt.Sprintf("Failed creating download request: %v", err)
+	}
+	req.Header.Set("User-Agent", fmt.Sprintf("Filecrypt-Decryptor/%s", AppVersion))
+
+	client := &http.Client{
+		Transport: sharedHTTPTransport,
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, fmt.Sprintf("Download failed (%v). Please press [G] to download from GitHub.", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Sprintf("Download server returned HTTP %d. Please press [G] to download from GitHub.", resp.StatusCode)
+	}
+
+	totalBytes := resp.ContentLength
+	if totalBytes <= 0 {
+		totalBytes = upInfo.AssetSize
+	}
+
+	outFile, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+	if err != nil {
+		return false, "Cannot create update file in this directory (Permission Denied). Please press [G] to download from GitHub."
+	}
+
+	hasher := sha256.New()
+	multiOut := io.MultiWriter(outFile, hasher)
+
+	buf := make([]byte, 64*1024)
+	var downloaded int64
+	frame := 0
+	renderUpdateDownloadProgress(0, totalBytes, 0)
+
+	for {
+		if checkCancelKeyPressed() {
+			_ = outFile.Close()
+			_ = os.Remove(tmpPath)
+			fmt.Print("\n")
+			return false, "Update download cancelled by user."
+		}
+
+		n, readErr := resp.Body.Read(buf)
+		if n > 0 {
+			if _, wErr := multiOut.Write(buf[:n]); wErr != nil {
+				_ = outFile.Close()
+				_ = os.Remove(tmpPath)
+				fmt.Print("\n")
+				return false, fmt.Sprintf("Disk write error during update: %v", wErr)
+			}
+			downloaded += int64(n)
+			frame++
+			renderUpdateDownloadProgress(downloaded, totalBytes, frame)
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			_ = outFile.Close()
+			_ = os.Remove(tmpPath)
+			fmt.Print("\n")
+			return false, fmt.Sprintf("Network error during download: %v", readErr)
+		}
+	}
+
+	_ = outFile.Sync()
+	_ = outFile.Close()
+	renderUpdateDownloadProgress(totalBytes, totalBytes, frame)
+	fmt.Print("\n\n")
+
+	// 3. Verify SHA-256 hash matches SHA256SUMS.txt
+	actualHash := strings.ToLower(hex.EncodeToString(hasher.Sum(nil)))
+	if actualHash != expectedHash {
+		_ = os.Remove(tmpPath)
+		return false, fmt.Sprintf("SHA-256 checksum mismatch! (Expected %s..., got %s...). Aborted for your safety.",
+			expectedHash[:12], actualHash[:12])
+	}
+
+	fmt.Printf("  %s✓%s  %sSHA-256 Checksum Verified:%s %s%s%s\n",
+		AccentGreen, Reset, TextMain, Reset, AccentGreen, actualHash, Reset)
+
+	// 4. Atomic swap on Windows: rename current running .exe -> .exe.old, then .exe.tmp -> .exe
+	oldPath := exePath + ".old"
+	_ = os.Remove(oldPath)
+
+	if err := os.Rename(exePath, oldPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return false, "Could not replace executable in this directory (Access Denied / Locked). Please press [G] to download from GitHub."
+	}
+
+	if err := os.Rename(tmpPath, exePath); err != nil {
+		// Roll back if moving .tmp failed
+		_ = os.Rename(oldPath, exePath)
+		_ = os.Remove(tmpPath)
+		return false, "Could not finalize updated executable in this directory. Please press [G] to download from GitHub."
+	}
+
+	return true, fmt.Sprintf("Successfully updated to %s & verified SHA-256 checksum!", upInfo.LatestVersion)
+}
+
+func restartIntoUpdatedBinary(session *SessionHolder) error {
+	safeCloseBrowser(session)
+
+	exePath, err := os.Executable()
+	if err != nil || exePath == "" {
+		return errors.New("could not locate updated executable path")
+	}
+	if resolved, err := filepath.EvalSymlinks(exePath); err == nil && resolved != "" {
+		exePath = resolved
+	}
+
+	cmd := exec.Command(exePath, os.Args[1:]...)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	cmd.Dir = AppDir
+
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	_ = cmd.Wait()
+	os.Exit(0)
+	return nil
 }
 
 // ==============================================================================
@@ -533,9 +1055,6 @@ func truncateWithEllipsis(s string, maxWidth int) string {
 
 var episodeTokenRegex = regexp.MustCompile(`(?i)(?:^|[._\-\s\[])(S\d{1,2}E\d{1,3}|E\d{1,3}|EP\.?\d{1,3}|Part\.?\d{1,3}|Pt\.?\d{1,3})(?:$|[._\-\s\]])`)
 
-// truncateMiddlePlain truncates a plain filename in the middle ("start…end") if it exceeds
-// maxWidth, while preserving any episode/part identifier (e.g. S01E04, Part.2) so consecutive
-// episodes never look identical when truncated.
 func truncateMiddlePlain(s string, maxWidth int, mainStyle string) string {
 	if maxWidth <= 0 {
 		return ""
@@ -1018,8 +1537,15 @@ func printAppHeader(breadcrumbPath string, clear bool, windowSubtitle string) {
 
 	innerContentWidth := UIWidth - 6
 
+	upInfo := getUpdateInfo()
+	updateBadge := ""
+	if upInfo.Available && upInfo.LatestVersion != "" {
+		updateBadge = "   " + Bold + AccentAmber + "★ Update Available: " + upInfo.LatestVersion + Reset
+	}
+
 	titleLine := Bold + AccentTeal + "◆   " + AppTitle + Reset + "  " +
-		Bold + AccentLavender + AppVersion + Reset + "   " +
+		Bold + AccentLavender + AppVersion + Reset +
+		updateBadge + "   " +
 		Bold + AccentTeal + "◆" + Reset
 	centeredTitle := padCenter(titleLine, innerContentWidth)
 
@@ -1041,6 +1567,28 @@ func printAppHeader(breadcrumbPath string, clear bool, windowSubtitle string) {
 	bottomRow := locationLine + strings.Repeat(" ", spaceBetween) + metaBadge
 
 	printPanel([]string{centeredTitle, ruleLine, bottomRow}, "", BorderAccent, 0, 2)
+}
+
+func renderUpdateNotificationBanner(upInfo UpdateInfo) {
+	if !upInfo.Available {
+		return
+	}
+	innerContentWidth := UIWidth - 6
+	leftMsg := Bold + AccentAmber + "★ New Update Available: " + Reset +
+		Bold + AccentGreen + upInfo.LatestVersion + Reset + " " +
+		TextMuted + "(Current: " + AppVersion + ")" + Reset
+	rightMsg := TextMuted + "Press " + Reset + Bold + AccentTeal + "[U]" + Reset +
+		TextMain + " for Update Details" + Reset
+
+	spaceBetween := innerContentWidth - visibleWidth(leftMsg) - visibleWidth(rightMsg)
+	var line string
+	if spaceBetween >= 3 {
+		line = leftMsg + strings.Repeat(" ", spaceBetween) + rightMsg
+	} else {
+		line = leftMsg + "  " + BorderSubtle + "│" + Reset + "  " + rightMsg
+	}
+	title := Bold + AccentAmber + "Update Notification" + Reset
+	printPanel([]string{line}, title, AccentAmber, 0, 2)
 }
 
 func renderSettingsPreviewPanel(cfg *AppConfig) {
@@ -1188,6 +1736,18 @@ var SettingsMetadata = map[string]SettingMeta{
 	},
 	"3": {
 		ID:      "3",
+		Section: "General",
+		Key:     "check_for_updates",
+		Title:   "Check Updates on Startup",
+		Info:    "Automatically checks GitHub Releases in the background when the app launches.",
+		Warning: "If OFF, you can still check for updates manually anytime on the About [I] page.",
+		Options: []SettingOption{
+			{"true", "ON", "Automatically check for new releases on startup (Recommended)"},
+			{"false", "OFF", "Disable startup update checks (Manual check only via About page)"},
+		},
+	},
+	"4": {
+		ID:      "4",
 		Section: "Behavior",
 		Key:     "resolve_mode",
 		Title:   "Link Resolution Method",
@@ -1198,8 +1758,8 @@ var SettingsMetadata = map[string]SettingMeta{
 			{"single_tab", "SINGLE TAB", "Uses One Persistent Dark Background Tab (Fallback if Invisible is blocked)"},
 		},
 	},
-	"4": {
-		ID:      "4",
+	"5": {
+		ID:      "5",
 		Section: "Behavior",
 		Key:     "skip_offline_links",
 		Title:   "Skip Offline / Dead Links",
@@ -1210,8 +1770,8 @@ var SettingsMetadata = map[string]SettingMeta{
 			{"true", "YES", "Automatically Skip Links Marked Offline (Red Status Icon)"},
 		},
 	},
-	"5": {
-		ID:      "5",
+	"6": {
+		ID:      "6",
 		Section: "Output",
 		Key:     "save_to_file",
 		Title:   "Save Decrypted URLs to .txt File",
@@ -1222,8 +1782,8 @@ var SettingsMetadata = map[string]SettingMeta{
 			{"false", "NO", "Do NOT save files to disk (Show in console & use [C] / Auto-Copy only)"},
 		},
 	},
-	"6": {
-		ID:      "6",
+	"7": {
+		ID:      "7",
 		Section: "Output",
 		Key:     "copy_to_clipboard",
 		Title:   "Auto-Copy Decrypted URLs to Clipboard",
@@ -1234,8 +1794,8 @@ var SettingsMetadata = map[string]SettingMeta{
 			{"true", "YES", "Copy decrypted URLs to Windows Clipboard automatically"},
 		},
 	},
-	"7": {
-		ID:      "7",
+	"8": {
+		ID:      "8",
 		Section: "Output",
 		Key:     "include_container_title_in_filename",
 		Title:   "Include Container Title in Saved Filename",
@@ -1246,8 +1806,8 @@ var SettingsMetadata = map[string]SettingMeta{
 			{"false", "NO", "Save as 'decrypted_<Host>.txt' (Warning: Overwrites previous file for same host!)"},
 		},
 	},
-	"9": {
-		ID:      "9",
+	"10": {
+		ID:      "10",
 		Section: "Session",
 		Key:     "keep_session_across_containers",
 		Title:   "Session Persistence Across Containers ('N')",
@@ -1264,8 +1824,9 @@ var ConfigSectionsOrder = []string{"General", "Behavior", "Output", "Session"}
 
 var DefaultConfigMap = map[string]map[string]string{
 	"General": {
-		"browser":    "chrome",
-		"debug_mode": "false",
+		"browser":           "chrome",
+		"debug_mode":        "false",
+		"check_for_updates": "true",
 	},
 	"Behavior": {
 		"resolve_mode":       "invisible",
@@ -1365,28 +1926,31 @@ browser = %s
 # [2] Debug Logging Mode — Allowed: true, false  (Recommended: false for clean UI)
 debug_mode = %s
 
+# [3] Check Updates on Startup — Allowed: true, false  (Recommended: true)
+check_for_updates = %s
+
 [Behavior]
-# [3] Link Resolution Method — Allowed: invisible, single_tab  (Recommended: invisible for ZERO tab flashing!)
+# [4] Link Resolution Method — Allowed: invisible, single_tab  (Recommended: invisible for ZERO tab flashing!)
 resolve_mode = %s
 
-# [4] Skip Offline / Dead Links — Allowed: true, false  (Recommended: false in case Filecrypt falsely reports a link offline)
+# [5] Skip Offline / Dead Links — Allowed: true, false  (Recommended: false in case Filecrypt falsely reports a link offline)
 skip_offline_links = %s
 
 [Output]
-# [5] Save URLs to .txt File — Allowed: true, false  (Set to false if you only want to copy/paste links without saving .txt files to disk)
+# [6] Save URLs to .txt File — Allowed: true, false  (Set to false if you only want to copy/paste links without saving .txt files to disk)
 save_to_file = %s
 
-# [6] Auto-Copy URLs to Clipboard — Allowed: true, false  (Recommended: false so your clipboard isn't overwritten unexpectedly)
+# [7] Auto-Copy URLs to Clipboard — Allowed: true, false  (Recommended: false so your clipboard isn't overwritten unexpectedly)
 copy_to_clipboard = %s
 
-# [7] Include Container Title in File — Allowed: true, false  (Recommended: true! If false, 'decrypted_mega_nz.txt' gets overwritten by new containers!)
+# [8] Include Container Title in File — Allowed: true, false  (Recommended: true! If false, 'decrypted_mega_nz.txt' gets overwritten by new containers!)
 include_container_title_in_filename = %s
 
-# [8] Change Save Directory — Folder where decrypted .txt files are saved (relative to the .exe folder, or an absolute path)
+# [9] Change Save Directory — Folder where decrypted .txt files are saved (relative to the .exe folder, or an absolute path)
 save_directory = %s
 
 [Session]
-# [9] Session Mode on New Container — Allowed: true, false  (Recommended: true - Keeps browser open when pressing 'N' so solved Captchas are remembered!)
+# [10] Session Mode on New Container — Allowed: true, false  (Recommended: true - Keeps browser open when pressing 'N' so solved Captchas are remembered!)
 # Note: Closing the browser window always ends Filecrypt's temporary PHPSESSID session cookie.
 keep_session_across_containers = %s
 `,
@@ -1396,6 +1960,7 @@ keep_session_across_containers = %s
 		AppLicense,
 		cfg.Get("General", "browser", getFirstInstalledBrowser()),
 		cfg.Get("General", "debug_mode", "false"),
+		cfg.Get("General", "check_for_updates", "true"),
 		cfg.Get("Behavior", "resolve_mode", "invisible"),
 		cfg.Get("Behavior", "skip_offline_links", "false"),
 		cfg.Get("Output", "save_to_file", "true"),
@@ -1465,7 +2030,6 @@ func validateAndLoadConfig() *AppConfig {
 
 		if len(errs) == 0 {
 			// Detect any deprecated v2.0.0 keys (executable_path, profile_directory, request_delay)
-			// so we can automatically rewrite a clean config.ini once validation passes.
 			for sec, kv := range cfg.data {
 				defaultKeys, secExists := DefaultConfigMap[sec]
 				if !secExists {
@@ -1477,6 +2041,12 @@ func validateAndLoadConfig() *AppConfig {
 						needsCleanRewrite = true
 					}
 				}
+			}
+
+			// Silently backfill newly added check_for_updates key when upgrading from older v2.0.0 configs
+			if cfg.HasSection("General") && !cfg.HasOption("General", "check_for_updates") {
+				cfg.Set("General", "check_for_updates", DefaultConfigMap["General"]["check_for_updates"])
+				needsCleanRewrite = true
 			}
 
 			for _, sec := range ConfigSectionsOrder {
@@ -1512,8 +2082,6 @@ func validateAndLoadConfig() *AppConfig {
 					if !isValid {
 						errs = append(errs, fmt.Sprintf("[%s] %s = '%s' is invalid! (Allowed: %s)", sec, k, val, strings.Join(allowed, ", ")))
 					} else {
-						// If the configured browser was uninstalled, automatically fall back to the first
-						// installed browser in priority order: chrome -> msedge -> brave -> chromium.
 						if sec == "General" && k == "browser" && !isBrowserInstalled(val) {
 							fallbackB := getFirstInstalledBrowser()
 							if isBrowserInstalled(fallbackB) {
@@ -1673,18 +2241,29 @@ func openURLInBrowser(targetURL string) {
 }
 
 func readTextWithEsc(prompt string) (string, bool) {
+	text, ok, _ := readTextWithEscOrRefresh(prompt, nil)
+	return text, ok
+}
+
+func readTextWithEscOrRefresh(prompt string, refreshCheckFn func() bool) (string, bool, bool) {
 	fmt.Print(prompt)
 
 	if runtime.GOOS != "windows" {
 		reader := bufio.NewReader(os.Stdin)
 		line, _ := reader.ReadString('\n')
-		return strings.TrimSpace(line), true
+		return strings.TrimSpace(line), true, false
 	}
 
 	drainKeyboardBuffer()
 
 	var chars []rune
 	for {
+		// If the user has NOT typed a single character yet (len(chars) == 0) and a background
+		// update just became available, signal the Home screen to refresh immediately!
+		if len(chars) == 0 && refreshCheckFn != nil && refreshCheckFn() {
+			return "", false, true
+		}
+
 		for kbhit() {
 			ch := getwch()
 
@@ -1697,7 +2276,7 @@ func readTextWithEsc(prompt string) (string, bool) {
 				time.Sleep(80 * time.Millisecond)
 				drainKeyboardBuffer()
 				fmt.Printf(" %s(Cancelled)%s\n", AccentAmber, Reset)
-				return "", false
+				return "", false, false
 			}
 
 			if ch == 0x00 || ch == 0xe0 {
@@ -1709,7 +2288,7 @@ func readTextWithEsc(prompt string) (string, bool) {
 
 			if ch == '\r' || ch == '\n' {
 				fmt.Print("\n")
-				return strings.TrimSpace(string(chars)), true
+				return strings.TrimSpace(string(chars)), true, false
 			}
 
 			if ch == 0x08 || ch == 0x7f {
@@ -1953,12 +2532,169 @@ func waitForSingleKey(prompt string, validLetters []string, maxNum int, abortChe
 }
 
 // ==============================================================================
-// INTERACTIVE MENUS: ABOUT/LICENSE & SETTINGS
+// INTERACTIVE MENUS: DEDICATED UPDATE PAGE, ABOUT/LICENSE & SETTINGS
 // ==============================================================================
 
-func showAboutLicenseScreen() {
+func showDedicatedUpdateScreen(session *SessionHolder, parentPath string) {
+	statusBanner := ""
+	statusBorder := AccentAmber
+	updateCompleted := false
+
+	for {
+		upInfo := getUpdateInfo()
+		if !upInfo.Available && !updateCompleted {
+			return
+		}
+
+		printAppHeader(fmt.Sprintf("%s / Update Available", parentPath), true, "Update Available")
+
+		releaseDateStr := ""
+		if upInfo.ReleaseDate != "" {
+			releaseDateStr = fmt.Sprintf("  %s(Released: %s)%s", TextMuted, upInfo.ReleaseDate, Reset)
+		}
+
+		sizeStr := ""
+		if upInfo.AssetSize > 0 {
+			sizeMB := float64(upInfo.AssetSize) / (1024 * 1024)
+			sizeStr = fmt.Sprintf("  %s(%.1f MB)%s", TextMuted, sizeMB, Reset)
+		}
+
+		infoLines := []string{
+			TextMuted + "Installed Version :" + Reset + "  " + Bold + TextMain + AppVersion + Reset,
+			TextMuted + "Latest Release    :" + Reset + "  " + Bold + AccentGreen + upInfo.LatestVersion + Reset + releaseDateStr,
+			TextMuted + "Target Package    :" + Reset + "  " + Bold + AccentTeal + upInfo.AssetName + Reset + sizeStr,
+		}
+		infoTitle := Bold + TextMain + "Update Available" + Reset
+		printPanel(infoLines, infoTitle, BorderAccent, 1, 2)
+
+		if statusBanner != "" {
+			printPanel([]string{"  " + statusBanner}, "", statusBorder, 0, 1)
+		}
+
+		cols := []tableCol{
+			{Header: "Key", Width: 6, Justify: "center", NoWrap: true},
+			{Header: "Action", Width: 28, Justify: "left", NoWrap: true},
+			{Header: "Description", Width: 0, Justify: "left", NoWrap: false},
+		}
+
+		var rows []tableRow
+		if updateCompleted {
+			rows = append(rows, tableRow{Cells: []string{
+				Bold + AccentGreen + "[R]" + Reset,
+				Bold + TextMain + "Restart Application Now" + Reset,
+				TextMuted + "Launch the newly installed " + upInfo.LatestVersion + " executable immediately" + Reset,
+			}})
+		} else {
+			rows = append(rows, tableRow{Cells: []string{
+				Bold + AccentGreen + "[U]" + Reset,
+				Bold + TextMain + "Download & Install Now" + Reset,
+				TextMuted + "Auto-download, verify SHA-256 checksum & replace .exe" + Reset,
+			}})
+		}
+
+		rows = append(rows, tableRow{Cells: []string{
+			Bold + AccentTeal + "[G]" + Reset,
+			TextMain + "Download from GitHub" + Reset,
+			fmt.Sprintf("%sDirectly download %s in your browser%s", TextMuted, upInfo.AssetName, Reset),
+		}})
+		rows = append(rows, tableRow{Cells: []string{
+			Bold + AccentLavender + "[C]" + Reset,
+			TextMain + "View Changelog on GitHub" + Reset,
+			TextMuted + "Open release notes & release page in your browser" + Reset,
+		}})
+		rows = append(rows, tableRow{IsSection: true})
+		rows = append(rows, tableRow{Cells: []string{
+			Bold + AccentAmber + "[Esc]" + Reset,
+			TextMuted + "Back" + Reset,
+			TextMuted + "Return to " + parentPath + Reset,
+		}})
+
+		actionTitle := TextMuted + "Select an Action" + Reset
+		printPanel(renderTable(cols, rows, false, UIWidth-4), actionTitle, BorderSubtle, 0, 1)
+
+		var validKeys []string
+		var promptText string
+		if updateCompleted {
+			validKeys = []string{"R", "G", "C", "B"}
+			promptText = fmt.Sprintf("\n  %sPress [R] Restart Now, [G] Download, [C] Changelog, or [Esc] to return: %s", AccentTeal, Reset)
+		} else {
+			validKeys = []string{"U", "G", "C", "B"}
+			promptText = fmt.Sprintf("\n  %sPress [U] Download & Install Now, [G] Download, [C] Changelog, or [Esc]: %s", AccentTeal, Reset)
+		}
+
+		key := waitForSingleKey(promptText, validKeys, 0, nil, true)
+		if key == "ESC" || key == "B" || key == "" {
+			return
+		} else if key == "C" {
+			targetURL := upInfo.ReleasePageURL
+			if targetURL == "" {
+				targetURL = AppReleasesURL
+			}
+			openURLInBrowser(targetURL)
+			statusBanner = fmt.Sprintf("%s✓ Opened release changelog in your browser.%s", AccentGreen, Reset)
+			statusBorder = AccentGreen
+		} else if key == "G" {
+			targetURL := upInfo.AssetURL
+			if targetURL == "" {
+				targetURL = upInfo.ReleasePageURL
+			}
+			if targetURL == "" {
+				targetURL = AppReleasesURL
+			}
+			openURLInBrowser(targetURL)
+			statusBanner = fmt.Sprintf("%s✓ Started direct download of %s in your browser.%s", AccentGreen, upInfo.AssetName, Reset)
+			statusBorder = AccentGreen
+		} else if key == "U" && !updateCompleted {
+			ok, msg := performInAppUpdate(upInfo)
+			if ok {
+				updateCompleted = true
+				statusBanner = fmt.Sprintf("%s✓ %s Press [R] to restart into the new version.%s", Bold+AccentGreen, msg, Reset)
+				statusBorder = AccentGreen
+			} else {
+				statusBanner = fmt.Sprintf("%s! %s%s", AccentCoral, msg, Reset)
+				statusBorder = AccentCoral
+			}
+		} else if key == "R" && updateCompleted {
+			if err := restartIntoUpdatedBinary(session); err != nil {
+				statusBanner = fmt.Sprintf("%s! Could not auto-restart (%v). Please close and re-open the app manually.%s", AccentAmber, err, Reset)
+				statusBorder = AccentAmber
+			}
+		}
+	}
+}
+
+func showAboutLicenseScreen(session *SessionHolder) {
+	statusBanner := ""
+	statusBorder := AccentGreen
+
 	for {
 		printAppHeader("App / About & License", true, "")
+
+		if statusBanner != "" {
+			printPanel([]string{"  " + statusBanner}, "", statusBorder, 0, 1)
+			statusBanner = ""
+		}
+
+		upInfo := getUpdateInfo()
+		var updateStatusLine string
+		if upInfo.Available {
+			updateStatusLine = Bold + AccentAmber + "★ Update Available: " + upInfo.LatestVersion + Reset +
+				TextMuted + "  (Press " + Reset + Bold + AccentGreen + "[U]" + Reset + TextMuted + " to open Update Page)" + Reset
+		} else if upInfo.Checked && upInfo.LastError == "" {
+			updateStatusLine = Bold + AccentGreen + "✓ Up to date (" + AppVersion + ")" + Reset
+		} else if upInfo.LastError != "" {
+			updateStatusLine = AccentAmber + "○ Could not check (" + upInfo.LastError + ")" + Reset
+		} else {
+			updateStatusLine = TextMuted + "○ Not checked yet (Press [C] to check for updates)" + Reset
+		}
+
+		cmdLine := "  " + Bold + AccentTeal + "[G]" + Reset + " Open GitHub Repository    " +
+			Bold + AccentMauve + "[L]" + Reset + " View Repository License    " +
+			Bold + AccentLavender + "[C]" + Reset + " Check for Updates"
+		if upInfo.Available {
+			cmdLine += "    " + Bold + AccentGreen + "[U]" + Reset + " Update Page"
+		}
+		cmdLine += "    " + Bold + AccentAmber + "[Esc]" + Reset + " Back"
 
 		aboutLines := []string{
 			Bold + AccentTeal + AppTitle + " " + AppVersion + Reset,
@@ -1967,6 +2703,7 @@ func showAboutLicenseScreen() {
 			TextMuted + "Repository :" + Reset + "  " + Bold + AccentLavender + AppRepoURL + Reset,
 			TextMuted + "License    :" + Reset + "  " + Bold + AccentGreen + "GNU General Public License v3.0 (GPL-3.0)" + Reset,
 			TextMuted + "Copyright  :" + Reset + "  " + TextMain + "Copyright © " + AppYear + " " + AppAuthor + Reset,
+			TextMuted + "Updates    :" + Reset + "  " + updateStatusLine,
 			"",
 			TextMuted + "This program is free software: you can redistribute it and/or modify it under the terms of" + Reset,
 			TextMuted + "the GNU General Public License as published by the Free Software Foundation, either version 3" + Reset,
@@ -1977,23 +2714,41 @@ func showAboutLicenseScreen() {
 			TextMuted + "See the GNU General Public License for more details:" + Reset,
 			TextMuted + AppLicenseURL + Reset,
 			"",
-			"  " + Bold + AccentTeal + "[G]" + Reset + " Open GitHub Repository    " +
-				Bold + AccentMauve + "[L]" + Reset + " View Repository License    " +
-				Bold + AccentGreen + "[Esc]" + Reset + " Back to Home",
+			cmdLine,
 		}
 
 		printPanel(aboutLines, "", BorderSubtle, 1, 2)
 
-		key := waitForSingleKey(
-			fmt.Sprintf("\n  %sPress [G] GitHub Repo, [L] License, or [Esc] to return: %s", AccentTeal, Reset),
-			[]string{"G", "L", "B", "I"},
-			0, nil, true,
-		)
+		validKeys := []string{"G", "L", "C", "B", "I"}
+		promptStr := fmt.Sprintf("\n  %sPress [G] GitHub Repo, [L] License, [C] Check Updates, or [Esc] to return: %s", AccentTeal, Reset)
+		if upInfo.Available {
+			validKeys = append(validKeys, "U")
+			promptStr = fmt.Sprintf("\n  %sPress [U] Update Page, [G] GitHub Repo, [L] License, [C] Check Updates, or [Esc]: %s", AccentTeal, Reset)
+		}
+
+		key := waitForSingleKey(promptStr, validKeys, 0, nil, true)
 		if key == "G" {
 			openURLInBrowser(AppRepoURL)
 			continue
 		} else if key == "L" {
 			openURLInBrowser(AppLicenseURL)
+			continue
+		} else if key == "C" {
+			fmt.Printf("\n  %s⠋%s  %sChecking GitHub Releases for updates...%s\n", AccentTeal, Reset, TextMain, Reset)
+			res := checkGitHubForUpdates(5 * time.Second)
+			if res.LastError != "" {
+				statusBanner = fmt.Sprintf("%s! Update check failed: %s%s", AccentAmber, res.LastError, Reset)
+				statusBorder = AccentAmber
+			} else if res.Available {
+				statusBanner = fmt.Sprintf("%s★ New version %s is available! Press [U] to open the Update Page.%s", Bold+AccentAmber, res.LatestVersion, Reset)
+				statusBorder = AccentAmber
+			} else {
+				statusBanner = fmt.Sprintf("%s✓ You are running the latest version (%s)!%s", Bold+AccentGreen, AppVersion, Reset)
+				statusBorder = AccentGreen
+			}
+			continue
+		} else if key == "U" && upInfo.Available {
+			showDedicatedUpdateScreen(session, "App / About & License")
 			continue
 		}
 		break
@@ -2206,7 +2961,7 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 
 		var rows []tableRow
 
-		// ── GENERAL ── (Merged into top heavy header rule by renderTable)
+		// ── GENERAL ── (Merged into top header rule by renderTable)
 		rows = append(rows, tableRow{
 			IsSection:    true,
 			SectionTitle: TextMuted + "General" + Reset,
@@ -2236,13 +2991,28 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 			dbgNote,
 		}})
 
+		// [3] Check Updates on Startup
+		chkUpdOn := cfg.GetBool("General", "check_for_updates", true)
+		chkUpdVal := Bold + AccentAmber + "OFF" + Reset
+		chkUpdNote := AccentAmber + "Manual check only via About [I]" + Reset
+		if chkUpdOn {
+			chkUpdVal = Bold + AccentGreen + "ON" + Reset
+			chkUpdNote = TextMuted + "Auto-check GitHub Releases (Recommended)" + Reset
+		}
+		rows = append(rows, tableRow{Cells: []string{
+			Bold + AccentTeal + "[3]" + Reset,
+			TextMain + "Check Updates on Startup" + Reset,
+			chkUpdVal,
+			chkUpdNote,
+		}})
+
 		// ── BEHAVIOR ──
 		rows = append(rows, tableRow{
 			IsSection:    true,
 			SectionTitle: TextMuted + "Behavior" + Reset,
 		})
 
-		// [3] Link Resolution Method
+		// [4] Link Resolution Method
 		invis := cfg.Get("Behavior", "resolve_mode", "invisible") == "invisible"
 		resVal := Bold + AccentLavender + "SINGLE TAB" + Reset
 		resNote := TextMuted + "One Dark Background Tab" + Reset
@@ -2251,13 +3021,13 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 			resNote = TextMuted + "Zero-Flash In-Memory (Recommended)" + Reset
 		}
 		rows = append(rows, tableRow{Cells: []string{
-			Bold + AccentTeal + "[3]" + Reset,
+			Bold + AccentTeal + "[4]" + Reset,
 			TextMain + "Link Resolution Method" + Reset,
 			resVal,
 			resNote,
 		}})
 
-		// [4] Skip Offline / Dead Links
+		// [5] Skip Offline / Dead Links
 		skipOn := cfg.GetBool("Behavior", "skip_offline_links", false)
 		skipVal := Bold + TextMain + "NO" + Reset
 		skipNote := TextMuted + "Decrypts all links (Recommended)" + Reset
@@ -2266,7 +3036,7 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 			skipNote = AccentAmber + "Skips links marked Red" + Reset
 		}
 		rows = append(rows, tableRow{Cells: []string{
-			Bold + AccentTeal + "[4]" + Reset,
+			Bold + AccentTeal + "[5]" + Reset,
 			TextMain + "Skip Offline / Dead Links" + Reset,
 			skipVal,
 			skipNote,
@@ -2278,7 +3048,7 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 			SectionTitle: TextMuted + "Output" + Reset,
 		})
 
-		// [5] Save URLs to .txt File
+		// [6] Save URLs to .txt File
 		saveFileOn := cfg.GetBool("Output", "save_to_file", true)
 		saveFileVal := Bold + AccentAmber + "NO" + Reset
 		saveFileNote := AccentAmber + "Console & Clipboard only (No .txt)" + Reset
@@ -2287,13 +3057,13 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 			saveFileNote = TextMuted + "Save .txt files to disk (Recommended)" + Reset
 		}
 		rows = append(rows, tableRow{Cells: []string{
-			Bold + AccentTeal + "[5]" + Reset,
+			Bold + AccentTeal + "[6]" + Reset,
 			TextMain + "Save URLs to .txt File" + Reset,
 			saveFileVal,
 			saveFileNote,
 		}})
 
-		// [6] Auto-Copy URLs to Clipboard
+		// [7] Auto-Copy URLs to Clipboard
 		clipOn := cfg.GetBool("Output", "copy_to_clipboard", false)
 		clipVal := Bold + TextMain + "NO" + Reset
 		clipNote := TextMuted + "Manual copy via [C] (Recommended)" + Reset
@@ -2302,13 +3072,13 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 			clipNote = AccentAmber + "Auto-copies & overwrites Clipboard" + Reset
 		}
 		rows = append(rows, tableRow{Cells: []string{
-			Bold + AccentTeal + "[6]" + Reset,
+			Bold + AccentTeal + "[7]" + Reset,
 			TextMain + "Auto-Copy URLs to Clipboard" + Reset,
 			clipVal,
 			clipNote,
 		}})
 
-		// [7] Include Container Title in File
+		// [8] Include Container Title in File
 		titleOn := cfg.GetBool("Output", "include_container_title_in_filename", true)
 		titleVal := Bold + AccentCoral + "NO" + Reset
 		titleNote := AccentCoral + "Warning: Overwrites previous host file!" + Reset
@@ -2317,16 +3087,16 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 			titleNote = TextMuted + "'<Title>_<Host>.txt' (Recommended)" + Reset
 		}
 		rows = append(rows, tableRow{Cells: []string{
-			Bold + AccentTeal + "[7]" + Reset,
+			Bold + AccentTeal + "[8]" + Reset,
 			TextMain + "Include Container Title in File" + Reset,
 			titleVal,
 			titleNote,
 		}})
 
-		// [8] Change Save Directory
+		// [9] Change Save Directory
 		saveDir := cfg.Get("Output", "save_directory", "./decrypted_links")
 		rows = append(rows, tableRow{Cells: []string{
-			Bold + AccentTeal + "[8]" + Reset,
+			Bold + AccentTeal + "[9]" + Reset,
 			TextMain + "Change Save Directory" + Reset,
 			AccentTeal + saveDir + Reset,
 			TextMuted + "Output folder for .txt files" + Reset,
@@ -2338,7 +3108,7 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 			SectionTitle: TextMuted + "Session" + Reset,
 		})
 
-		// [9] Session Mode on New Container
+		// [10] Session Mode on New Container
 		keepOn := cfg.GetBool("Session", "keep_session_across_containers", true)
 		keepVal := Bold + AccentAmber + "RESET EACH" + Reset
 		keepNote := AccentAmber + "Forces new Captcha on every URL" + Reset
@@ -2347,16 +3117,16 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 			keepNote = TextMuted + "Remembers solved Captchas while open" + Reset
 		}
 		rows = append(rows, tableRow{Cells: []string{
-			Bold + AccentTeal + "[9]" + Reset,
+			Bold + AccentTeal + "[10]" + Reset,
 			TextMain + "Session Mode on New Container" + Reset,
 			keepVal,
 			keepNote,
 		}})
 
-		totalSettings := 9
+		totalSettings := 10
 
-		// Render any registered settings in slots [10]..[19]
-		for slot := 10; slot <= MaxSettingsSlots; slot++ {
+		// Render any registered settings in slots [11]..[19]
+		for slot := 11; slot <= MaxSettingsSlots; slot++ {
 			id := strconv.Itoa(slot)
 			meta, exists := SettingsMetadata[id]
 			if !exists {
@@ -2424,7 +3194,7 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 			if msg != "" {
 				statusBanner = msg
 			}
-		} else if key == "8" {
+		} else if key == "9" {
 			printAppHeader(fmt.Sprintf("%s / Save Directory", settingsPath), true, "")
 			absSaveDir := resolveSaveDir(cfg)
 			defaultSaveDir := DefaultConfigMap["Output"]["save_directory"]
@@ -2621,9 +3391,6 @@ func isBrowserProcessName(exeName string) bool {
 	return name == "chrome.exe" || name == "msedge.exe" || name == "brave.exe" || name == "chromium.exe"
 }
 
-// killProcessTreeNative terminates a root browser PID and all of its child/descendant
-// browser processes using pure Go standard library syscalls (zero taskkill.exe or
-// powershell.exe spawned) while verifying process executable names to prevent PID-reuse accidents.
 func killProcessTreeNative(rootPID int) {
 	if runtime.GOOS != "windows" || rootPID <= 0 {
 		return
@@ -4660,6 +5427,7 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 
 func main() {
 	initWindowsConsole()
+	cleanupOldExecutableArtifact()
 
 	exePath, err := os.Executable()
 	if err == nil {
@@ -4688,16 +5456,33 @@ func main() {
 	go func() {
 		<-sigCh
 		safeCloseBrowser(sessionHolder)
+		cleanupOldExecutableArtifact()
 		fmt.Printf("\n  %sExited cleanly.%s\n", AccentAmber, Reset)
 		os.Exit(0)
 	}()
-	defer safeCloseBrowser(sessionHolder)
+	defer func() {
+		safeCloseBrowser(sessionHolder)
+		cleanupOldExecutableArtifact()
+	}()
+
+	initialCfg := validateAndLoadConfig()
+	loadUpdateCacheFromDisk(initialCfg)
+	startBackgroundUpdateCheckIfEnabled(initialCfg)
 
 	homeWarning := ""
 
 	for {
 		cfg := validateAndLoadConfig()
+		if !getUpdateInfo().Checked || getUpdateInfo().LastError != "" {
+			startBackgroundUpdateCheckIfEnabled(cfg)
+		}
+		upInfo := getUpdateInfo()
+
 		printAppHeader("App / Home", !isDebug(cfg), "Home")
+
+		if upInfo.Available {
+			renderUpdateNotificationBanner(upInfo)
+		}
 
 		if homeWarning != "" {
 			printPanel([]string{"  " + homeWarning}, "", AccentAmber, 0, 1)
@@ -4717,19 +5502,52 @@ func main() {
 			TextMuted + "Browser Session:" + Reset + "  " + sessState,
 			"",
 			"  • Paste a " + Bold + AccentTeal + "Filecrypt Container URL" + Reset + " below and press " + Bold + AccentGreen + "Enter" + Reset,
-			"  • Quick Commands:  " + Bold + AccentMauve + "[S]" + Reset + " Settings    " +
+		}
+
+		if upInfo.Available {
+			cmdRow1 := "  • Quick Commands:  " +
+				padRight(Bold+AccentMauve+"[S]"+Reset+" Settings", 20) +
+				padRight(Bold+AccentAmber+"[O]"+Reset+" Open Saved Folder", 25) +
+				Bold + AccentLavender + "[I]" + Reset + " About / License"
+			cmdRow2 := strings.Repeat(" ", 21) +
+				padRight(Bold+AccentGreen+"[U]"+Reset+" Update App", 20) +
+				Bold + AccentCoral + "[Q]" + Reset + " Quit App"
+			homeLines = append(homeLines, cmdRow1, cmdRow2)
+		} else {
+			quickCmdsLine := "  • Quick Commands:  " +
+				Bold + AccentMauve + "[S]" + Reset + " Settings    " +
 				Bold + AccentAmber + "[O]" + Reset + " Open Saved Folder    " +
 				Bold + AccentLavender + "[I]" + Reset + " About / License    " +
-				Bold + AccentCoral + "[Q]" + Reset + " Quit App",
+				Bold + AccentCoral + "[Q]" + Reset + " Quit App"
+			homeLines = append(homeLines, quickCmdsLine)
 		}
 		printPanel(homeLines, "", BorderSubtle, 1, 2)
 
-		userInp, ok := readTextWithEsc(
-			fmt.Sprintf("\n  %sContainer URL or Command [S / O / I / Q]: %s", AccentTeal, Reset),
+		shownUpdateOnHome := upInfo.Available
+		shownVersionOnHome := upInfo.LatestVersion
+
+		promptCmds := "S / O / I / Q"
+		if upInfo.Available {
+			promptCmds = "S / O / I / U / Q"
+		}
+
+		userInp, ok, needRefresh := readTextWithEscOrRefresh(
+			fmt.Sprintf("\n  %sContainer URL or Command [%s]: %s", AccentTeal, promptCmds, Reset),
+			func() bool {
+				latest := getUpdateInfo()
+				return (!shownUpdateOnHome && latest.Available) ||
+					(latest.Available && latest.LatestVersion != shownVersionOnHome)
+			},
 		)
+		if needRefresh {
+			continue
+		}
 		if !ok || userInp == "" {
 			continue
 		}
+
+		// Refresh upInfo in case the background check completed while the user was typing
+		upInfo = getUpdateInfo()
 
 		cmd := strings.ToUpper(userInp)
 		if cmd == "Q" {
@@ -4738,10 +5556,13 @@ func main() {
 			interactiveSettingsMenu(cfg, "App")
 			continue
 		} else if cmd == "I" {
-			showAboutLicenseScreen()
+			showAboutLicenseScreen(sessionHolder)
 			continue
 		} else if cmd == "O" {
 			openFolderInExplorer(resolveSaveDir(cfg))
+			continue
+		} else if cmd == "U" && upInfo.Available {
+			showDedicatedUpdateScreen(sessionHolder, "App")
 			continue
 		}
 
@@ -4751,7 +5572,7 @@ func main() {
 
 		parsedInp, err := url.Parse(userInp)
 		if err != nil || !strings.Contains(parsedInp.Host, ".") || len(parsedInp.Host) < 4 {
-			homeWarning = fmt.Sprintf("%s! '%s' is not a valid Container URL or command (S, O, I, Q).%s", AccentAmber, userInp, Reset)
+			homeWarning = fmt.Sprintf("%s! '%s' is not a valid Container URL or command (%s).%s", AccentAmber, userInp, strings.ReplaceAll(promptCmds, " / ", ", "), Reset)
 			continue
 		}
 
