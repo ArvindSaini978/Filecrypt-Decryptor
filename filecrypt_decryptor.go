@@ -101,8 +101,9 @@ var (
 	ConfigPath string
 	ansiRegex  = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
-	ErrUserCancelled = errors.New("cancelled by user")
-	ErrBrowserClosed = errors.New("browser or tab closed")
+	ErrUserCancelled       = errors.New("cancelled by user")
+	ErrBrowserClosed       = errors.New("browser or tab closed")
+	ErrNetworkDisconnected = errors.New("network or internet disconnected")
 
 	sharedHTTPTransport = &http.Transport{
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: false},
@@ -4558,6 +4559,36 @@ var (
 	extHrefRegex = regexp.MustCompile(`(?i)(?:location(?:\.href)?\s*=\s*|location\.replace\s*\(\s*|url\s*=\s*)['"]?(https?://[^'"\s>)]+)`)
 )
 
+func isNetworkDisconnectError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, kw := range []string{
+		"no such host",
+		"wsarecv",
+		"wsasend",
+		"connectex",
+		"network is unreachable",
+		"host is unreachable",
+		"network is down",
+		"internet_disconnected",
+		"name_not_resolved",
+		"network_changed",
+		"address_unreachable",
+		"connection_refused",
+		"connection_reset",
+	} {
+		if strings.Contains(msg, kw) {
+			return true
+		}
+	}
+	return false
+}
+
 func resolveLinkInvisibly(
 	ctx context.Context,
 	session *SessionHolder,
@@ -4566,10 +4597,13 @@ func resolveLinkInvisibly(
 	linkURL string,
 	cfg *AppConfig,
 ) (string, error) {
+	invisCtx, invisCancel := context.WithTimeout(ctx, 8*time.Second)
+	defer invisCancel()
+
 	currentURL := linkURL
 	referer := pageCurrentURL(mainPage)
 
-	ckCtx, ckCancel := context.WithTimeout(ctx, 2*time.Second)
+	ckCtx, ckCancel := context.WithTimeout(invisCtx, 2*time.Second)
 	cookies, err := b.Context(ckCtx).GetCookies()
 	ckCancel()
 	if err != nil {
@@ -4577,7 +4611,7 @@ func resolveLinkInvisibly(
 	}
 
 	client := &http.Client{
-		Timeout:   15 * time.Second,
+		Timeout:   8 * time.Second,
 		Transport: sharedHTTPTransport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
@@ -4591,12 +4625,12 @@ func resolveLinkInvisibly(
 	cookieHeader := strings.Join(cookieParts, "; ")
 
 	for hop := 0; hop < 6; hop++ {
-		if ctx.Err() != nil {
-			return "", ctx.Err()
+		if invisCtx.Err() != nil {
+			return "", invisCtx.Err()
 		}
 		logMsg(fmt.Sprintf("[Invisible Hop %d] GET %s", hop+1, currentURL), "DEBUG", cfg)
 
-		req, err := http.NewRequestWithContext(ctx, "GET", currentURL, nil)
+		req, err := http.NewRequestWithContext(invisCtx, "GET", currentURL, nil)
 		if err != nil {
 			return "", err
 		}
@@ -4611,6 +4645,9 @@ func resolveLinkInvisibly(
 
 		resp, err := client.Do(req)
 		if err != nil {
+			if isNetworkDisconnectError(err) {
+				return "", ErrNetworkDisconnected
+			}
 			return "", err
 		}
 		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
@@ -4664,6 +4701,7 @@ func formatResolvedItemMarkup(indexNum, totalNum int, filename, finalURL string,
 		TextMuted, Reset,
 		Bold+col, finalURL, Reset)
 }
+
 func printResolvedItem(indexNum, totalNum int, filename, finalURL string, success bool) {
 	fmt.Println(formatResolvedItemMarkup(indexNum, totalNum, filename, finalURL, success))
 }
@@ -4831,6 +4869,11 @@ func resolveLinkSmart(
 			clearResolvingItemLineIfActive(liveSpinner)
 			return "", r
 		}
+		if errors.Is(err, ErrNetworkDisconnected) {
+			stopLiveSpinner()
+			finishResolvingItemLine(indexNum, totalNum, filename, "[NETWORK ERROR - Check internet connection]", false, liveSpinner)
+			return "", ErrNetworkDisconnected
+		}
 		if err == nil && finalURL != "" {
 			if !strings.Contains(strings.ToLower(finalURL), "mega.nz") || strings.Contains(finalURL, "#") {
 				stopLiveSpinner()
@@ -4922,6 +4965,18 @@ func resolveLinkSmart(
 				}
 			}
 		},
+		func(e *proto.NetworkLoadingFailed) {
+			if e.Type == proto.NetworkResourceTypeDocument && !e.Canceled {
+				errText := strings.ToLower(e.ErrorText)
+				if strings.Contains(errText, "internet_disconnected") ||
+					strings.Contains(errText, "name_not_resolved") ||
+					strings.Contains(errText, "network_changed") ||
+					strings.Contains(errText, "address_unreachable") ||
+					strings.Contains(errText, "connection_refused") {
+					setAbortReason(ErrNetworkDisconnected)
+				}
+			}
+		},
 	)
 	go waitEvents()
 
@@ -4931,10 +4986,15 @@ func resolveLinkSmart(
 	actCancel()
 
 	go func() {
-		_, _ = proto.PageNavigate{
+		navRes, navErr := proto.PageNavigate{
 			URL:      linkURL,
 			Referrer: mainReferer,
 		}.Call(workerPage.Context(ctx))
+		if navErr != nil && isNetworkDisconnectError(navErr) {
+			setAbortReason(ErrNetworkDisconnected)
+		} else if navRes != nil && navRes.ErrorText != "" && isNetworkDisconnectError(errors.New(navRes.ErrorText)) {
+			setAbortReason(ErrNetworkDisconnected)
+		}
 	}()
 
 	go func() {
@@ -4979,6 +5039,14 @@ func resolveLinkSmart(
 
 	case <-ctx.Done():
 		if r := getAbortReason(); r != nil {
+			if errors.Is(r, ErrNetworkDisconnected) {
+				stopCtx, stopCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+				_ = proto.PageStopLoading{}.Call(workerPage.Context(stopCtx))
+				stopCancel()
+				stopLiveSpinner()
+				finishResolvingItemLine(indexNum, totalNum, filename, "[NETWORK ERROR - Check internet connection]", false, liveSpinner)
+				return "", ErrNetworkDisconnected
+			}
 			if workerHolder.Page != nil {
 				safeClosePage(workerHolder.Page)
 				workerHolder.Page = nil
@@ -4995,7 +5063,6 @@ func resolveLinkSmart(
 		return "", nil
 	}
 }
-
 func waitForTableOrCaptcha(b *rod.Browser, keepalivePage *rod.Page, cfg *AppConfig) (*rod.Page, error) {
 	announcedCaptcha := false
 	drainKeyboardBuffer()
@@ -5929,6 +5996,8 @@ func showExtractedLinksScreen(
 func formatFailureReasonBadge(rawMsg string) string {
 	lower := strings.ToLower(rawMsg)
 	switch {
+	case strings.Contains(lower, "network"):
+		return Bold + AccentCoral + "✗ Network Error" + Reset
 	case strings.Contains(lower, "timeout"):
 		return Bold + AccentCoral + "✗ Timeout (20s)" + Reset
 	case strings.Contains(lower, "harvest") || strings.Contains(lower, "button"):
@@ -6512,7 +6581,11 @@ func showFailedLinksScreen(
 						})
 						sessionRecoveredURLs = append(sessionRecoveredURLs, finalURL)
 					} else {
-						failedRowMessages[item.RowIndex] = "[TIMEOUT - Failed to resolve within 20s]"
+						if errors.Is(rErr, ErrNetworkDisconnected) {
+							failedRowMessages[item.RowIndex] = "[NETWORK ERROR - Check internet connection]"
+						} else {
+							failedRowMessages[item.RowIndex] = "[TIMEOUT - Failed to resolve within 20s]"
+						}
 						failedAgainInThisAttempt++
 					}
 
@@ -7379,7 +7452,11 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 						displayItemsForHost = append(displayItemsForHost, DisplayBatchItem{item.Filename, finalURL, true})
 						allBatchURLsForClipboard = append(allBatchURLsForClipboard, finalURL)
 					} else {
-						failedRowMessages[item.RowIndex] = "[TIMEOUT - Failed to resolve within 20s]"
+						if errors.Is(rErr, ErrNetworkDisconnected) {
+							failedRowMessages[item.RowIndex] = "[NETWORK ERROR - Check internet connection]"
+						} else {
+							failedRowMessages[item.RowIndex] = "[TIMEOUT - Failed to resolve within 20s]"
+						}
 						failedInThisBatch++
 						failedForHostInBatch++
 						displayItemsForHost = append(displayItemsForHost, DisplayBatchItem{
