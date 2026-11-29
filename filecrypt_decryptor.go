@@ -4555,7 +4555,7 @@ func isExternalTarget(targetURL string) bool {
 
 var (
 	goLinkRegex  = regexp.MustCompile(`(?i)(?:https?://[^'"\s]+)?/Go/[A-Za-z0-9]+\.html`)
-	extHrefRegex = regexp.MustCompile(`(?i)(?:location\.href\s*=\s*|url=)['"]?(https?://[^'"\s>]+)`)
+	extHrefRegex = regexp.MustCompile(`(?i)(?:location(?:\.href)?\s*=\s*|location\.replace\s*\(\s*|url\s*=\s*)['"]?(https?://[^'"\s>)]+)`)
 )
 
 func resolveLinkInvisibly(
@@ -4664,9 +4664,60 @@ func formatResolvedItemMarkup(indexNum, totalNum int, filename, finalURL string,
 		TextMuted, Reset,
 		Bold+col, finalURL, Reset)
 }
-
 func printResolvedItem(indexNum, totalNum int, filename, finalURL string, success bool) {
 	fmt.Println(formatResolvedItemMarkup(indexNum, totalNum, filename, finalURL, success))
+}
+
+func printResolvingItemHeader(indexNum, totalNum int, filename string) {
+	idxStr := fmt.Sprintf("%s[%02d/%02d]%s", AccentTeal, indexNum, totalNum, Reset)
+	fmt.Printf("  %s %s%s%s\n", idxStr, TextMain, filename, Reset)
+}
+
+func renderResolvingItemSpinnerLine(elapsed time.Duration, maxDur time.Duration, frameIdx int) {
+	const barWidth = 20
+	sec := int(elapsed.Seconds())
+	maxSec := int(maxDur.Seconds())
+	if maxSec <= 0 {
+		maxSec = 20
+	}
+	if sec > maxSec {
+		sec = maxSec
+	}
+	filled := int((elapsed.Milliseconds() * int64(barWidth)) / maxDur.Milliseconds())
+	if filled < 1 && elapsed > 0 {
+		filled = 1
+	}
+	if filled > barWidth {
+		filled = barWidth
+	}
+	spin := AccentTeal + spinnerFrames[frameIdx%len(spinnerFrames)] + Reset
+	bar := AccentTeal + strings.Repeat("━", filled) + Reset + BorderSubtle + strings.Repeat("─", barWidth-filled) + Reset
+	fmt.Printf("\r\x1b[2K         %s╰──›%s %s %sStep 2/2 (Resolving Link)%s %s %s(%ds / %ds)%s",
+		TextMuted, Reset,
+		spin,
+		TextMuted, Reset,
+		bar,
+		TextMuted, sec, maxSec, Reset)
+}
+
+func finishResolvingItemLine(indexNum, totalNum int, filename, finalURL string, success bool, liveLineActive bool) {
+	if !liveLineActive {
+		printResolvedItem(indexNum, totalNum, filename, finalURL, success)
+		return
+	}
+	col := AccentCoral
+	if success {
+		col = AccentGreen
+	}
+	fmt.Printf("\r\x1b[2K         %s╰──›%s %s%s%s\n",
+		TextMuted, Reset,
+		Bold+col, finalURL, Reset)
+}
+
+func clearResolvingItemLineIfActive(liveLineActive bool) {
+	if liveLineActive {
+		fmt.Print("\r\x1b[2K")
+	}
 }
 
 type WorkerHolder struct {
@@ -4693,8 +4744,47 @@ func resolveLinkSmart(
 
 	session.SetPhase("RESOLVE_LINKS")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	const maxResolveTimeout = 20 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), maxResolveTimeout)
 	defer cancel()
+
+	liveSpinner := !isDebug(cfg)
+	var spinnerStopCh chan struct{}
+	var spinnerDoneWg sync.WaitGroup
+	var spinnerStopOnce sync.Once
+
+	stopLiveSpinner := func() {
+		if liveSpinner {
+			spinnerStopOnce.Do(func() {
+				close(spinnerStopCh)
+				spinnerDoneWg.Wait()
+			})
+		}
+	}
+
+	if liveSpinner {
+		printResolvingItemHeader(indexNum, totalNum, filename)
+		spinnerStopCh = make(chan struct{})
+		spinnerDoneWg.Add(1)
+		startTime := time.Now()
+		renderResolvingItemSpinnerLine(0, maxResolveTimeout, 0)
+		go func() {
+			defer spinnerDoneWg.Done()
+			ticker := time.NewTicker(80 * time.Millisecond)
+			defer ticker.Stop()
+			frame := 0
+			for {
+				select {
+				case <-spinnerStopCh:
+					return
+				case <-ticker.C:
+					frame++
+					renderResolvingItemSpinnerLine(time.Since(startTime), maxResolveTimeout, frame)
+				}
+			}
+		}()
+	}
+	defer stopLiveSpinner()
 
 	var abortReason error
 	var abortMu sync.Mutex
@@ -4737,11 +4827,14 @@ func resolveLinkSmart(
 	if resolveMode == "invisible" {
 		finalURL, err := resolveLinkInvisibly(ctx, session, b, mainPage, linkURL, cfg)
 		if r := getAbortReason(); r != nil {
+			stopLiveSpinner()
+			clearResolvingItemLineIfActive(liveSpinner)
 			return "", r
 		}
 		if err == nil && finalURL != "" {
 			if !strings.Contains(strings.ToLower(finalURL), "mega.nz") || strings.Contains(finalURL, "#") {
-				printResolvedItem(indexNum, totalNum, filename, finalURL, true)
+				stopLiveSpinner()
+				finishResolvingItemLine(indexNum, totalNum, filename, finalURL, true, liveSpinner)
 				return finalURL, nil
 			}
 			logMsg("Invisible resolver needed DOM fallback, using persistent dark background tab...", "DEBUG", cfg)
@@ -4751,6 +4844,8 @@ func resolveLinkSmart(
 	}
 
 	if r := getAbortReason(); r != nil {
+		stopLiveSpinner()
+		clearResolvingItemLineIfActive(liveSpinner)
 		return "", r
 	}
 
@@ -4760,9 +4855,12 @@ func resolveLinkSmart(
 		createCancel()
 		if err != nil {
 			if r := getAbortReason(); r != nil {
+				stopLiveSpinner()
+				clearResolvingItemLineIfActive(liveSpinner)
 				return "", r
 			}
-			printResolvedItem(indexNum, totalNum, filename, "[ERROR - Could not open background resolver tab]", false)
+			stopLiveSpinner()
+			finishResolvingItemLine(indexNum, totalNum, filename, "[ERROR - Could not open background resolver tab]", false, liveSpinner)
 			return "", nil
 		}
 		wp = wp.Context(context.Background())
@@ -4875,7 +4973,8 @@ func resolveLinkSmart(
 		_ = proto.PageStopLoading{}.Call(workerPage.Context(stopCtx))
 		stopCancel()
 
-		printResolvedItem(indexNum, totalNum, filename, finalURL, true)
+		stopLiveSpinner()
+		finishResolvingItemLine(indexNum, totalNum, filename, finalURL, true, liveSpinner)
 		return finalURL, nil
 
 	case <-ctx.Done():
@@ -4884,12 +4983,15 @@ func resolveLinkSmart(
 				safeClosePage(workerHolder.Page)
 				workerHolder.Page = nil
 			}
+			stopLiveSpinner()
+			clearResolvingItemLineIfActive(liveSpinner)
 			return "", r
 		}
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		_ = proto.PageStopLoading{}.Call(workerPage.Context(stopCtx))
 		stopCancel()
-		printResolvedItem(indexNum, totalNum, filename, "[TIMEOUT - Failed to resolve within 20s]", false)
+		stopLiveSpinner()
+		finishResolvingItemLine(indexNum, totalNum, filename, "[TIMEOUT - Failed to resolve within 20s]", false, liveSpinner)
 		return "", nil
 	}
 }
@@ -5108,6 +5210,7 @@ func promptIndividualLinkSelection(
 	hostList []string,
 	hostsMap map[string][]RowInfo,
 	decryptedRowURLs map[int]string,
+	failedRowMessages map[int]string,
 	showCNLBadge bool,
 	cfg *AppConfig,
 ) ([]RowInfo, bool) {
@@ -5178,8 +5281,10 @@ func promptIndividualLinkSelection(
 			fileCell := truncateMiddlePlain(r.Filename, filenameColWidth, fileStyle)
 
 			var statusStr string
-			if _, done := decryptedRowURLs[r.Index]; done {
+			if u, done := decryptedRowURLs[r.Index]; done && u != "" {
 				statusStr = Bold + AccentGreen + "✓ Decrypted" + Reset
+			} else if fMsg, failed := failedRowMessages[r.Index]; failed && fMsg != "" {
+				statusStr = Bold + AccentCoral + "✗ Failed" + Reset
 			} else if r.IsOnline {
 				statusStr = AccentGreen + "● Online" + Reset
 			} else {
@@ -5242,7 +5347,7 @@ func promptIndividualLinkSelection(
 			} else if currentPage > 1 {
 				navHint = "Press [N] Next Page  /  [P] Previous Page"
 			}
-			panelTitle = fmt.Sprintf("%sPAGE %d OF %d%s %s(Showing Links %d–%d of %d)%s  %s│%s  %s%s%s",
+			panelTitle = fmt.Sprintf("%sPAGE %d OF %d%s %s(Showing Links %d–%d of %d)%s %s│%s %s%s%s",
 				Bold+AccentAmber, currentPage, totalPages, Reset,
 				TextMain, startIdx+1, endIdx, totalLinks, Reset,
 				BorderSubtle, Reset,
@@ -5333,7 +5438,6 @@ func buildCumulativeExtractedEntries(
 	hostList []string,
 	hostsMap map[string][]RowInfo,
 	decryptedRowURLs map[int]string,
-	failedRowMessages map[int]string,
 ) ([]ExtractedLinkViewItem, []string, map[string][]string, []string) {
 	var allEntries []ExtractedLinkViewItem
 	var extractedHosts []string
@@ -5352,13 +5456,6 @@ func buildCumulativeExtractedEntries(
 				})
 				validURLsByHost[h] = append(validURLsByHost[h], finalURL)
 				allValidURLs = append(allValidURLs, finalURL)
-			} else if failMsg, failed := failedRowMessages[r.Index]; failed && failMsg != "" {
-				hostEntries = append(hostEntries, ExtractedLinkViewItem{
-					Host:     h,
-					Filename: r.Filename,
-					URL:      failMsg,
-					Success:  false,
-				})
 			}
 		}
 		if len(hostEntries) > 0 {
@@ -5375,6 +5472,29 @@ func buildCumulativeExtractedEntries(
 	return allEntries, extractedHosts, validURLsByHost, allValidURLs
 }
 
+func countFailedRowsAndHosts(
+	hostList []string,
+	hostsMap map[string][]RowInfo,
+	failedRowMessages map[int]string,
+) (int, []string, map[string][]RowInfo) {
+	totalFailed := 0
+	var failedHosts []string
+	failedByHost := make(map[string][]RowInfo)
+
+	for _, h := range hostList {
+		for _, r := range hostsMap[h] {
+			if msg, ok := failedRowMessages[r.Index]; ok && msg != "" {
+				if len(failedByHost[h]) == 0 {
+					failedHosts = append(failedHosts, h)
+				}
+				failedByHost[h] = append(failedByHost[h], r)
+				totalFailed++
+			}
+		}
+	}
+	return totalFailed, failedHosts, failedByHost
+}
+
 func showExtractedLinksScreen(
 	b *rod.Browser,
 	activeContainerPage *rod.Page,
@@ -5386,15 +5506,14 @@ func showExtractedLinksScreen(
 	failedRowMessages map[int]string,
 	showCNLBadge bool,
 	cfg *AppConfig,
-) {
+) string {
 	allEntries, extractedHosts, validURLsByHost, allValidURLs := buildCumulativeExtractedEntries(
 		hostList,
 		hostsMap,
 		decryptedRowURLs,
-		failedRowMessages,
 	)
 	if len(allEntries) == 0 {
-		return
+		return ""
 	}
 
 	entriesByHost := make(map[string][]ExtractedLinkViewItem)
@@ -5428,6 +5547,8 @@ func showExtractedLinksScreen(
 		if currentPage > totalPages {
 			currentPage = totalPages
 		}
+
+		totalFailed, failedHosts, _ := countFailedRowsAndHosts(hostList, hostsMap, failedRowMessages)
 
 		breadcrumb := "App / Container / View Extracted Links"
 		if activeHostFilter != "" {
@@ -5631,6 +5752,21 @@ func showExtractedLinksScreen(
 			promptParts = append(promptParts, "H=Copy Host")
 		}
 
+		if totalFailed > 0 {
+			fHostWord := "host"
+			if len(failedHosts) != 1 {
+				fHostWord = "hosts"
+			}
+			ctrlRows = append(ctrlRows, tableRow{Cells: []string{
+				Bold + AccentCoral + "[R]" + Reset,
+				Bold + TextMain + "View / Retry Failed Links" + Reset,
+				fmt.Sprintf("%sInspect & retry %d failed link(s) (%d %s)%s",
+					AccentCoral, totalFailed, len(failedHosts), fHostWord, Reset),
+			}})
+			validKeys = append(validKeys, "R")
+			promptParts = append(promptParts, "R=Failed Links")
+		}
+
 		saveToFileEnabled := cfg.GetBool("Output", "save_to_file", true)
 		if saveToFileEnabled {
 			ctrlRows = append(ctrlRows, tableRow{Cells: []string{
@@ -5661,7 +5797,9 @@ func showExtractedLinksScreen(
 		)
 
 		if key == "" || key == "ESC" || key == "B" || key == "V" || isPageClosed(b, activeContainerPage) {
-			return
+			return ""
+		} else if key == "R" && totalFailed > 0 {
+			return "OPEN_FAILED_LINKS"
 		} else if key == "N" && currentPage < totalPages {
 			currentPage++
 		} else if key == "P" && currentPage > 1 {
@@ -5781,6 +5919,689 @@ func showExtractedLinksScreen(
 			statusBorder = AccentGreen
 		}
 	}
+	return ""
+}
+
+// ==============================================================================
+// DEDICATED VIEW / RETRY FAILED LINKS PAGE ([R])
+// ==============================================================================
+
+func formatFailureReasonBadge(rawMsg string) string {
+	lower := strings.ToLower(rawMsg)
+	switch {
+	case strings.Contains(lower, "timeout"):
+		return Bold + AccentCoral + "✗ Timeout (20s)" + Reset
+	case strings.Contains(lower, "harvest") || strings.Contains(lower, "button"):
+		return Bold + AccentCoral + "✗ Button Harvest" + Reset
+	default:
+		return Bold + AccentCoral + "✗ Failed" + Reset
+	}
+}
+func showFailedLinksScreen(
+	session *SessionHolder,
+	b *rod.Browser,
+	activeContainerPage *rod.Page,
+	keepalivePage *rod.Page,
+	workerHolder *WorkerHolder,
+	containerTitle string,
+	containerURL string,
+	totalContainerLinks int,
+	hostList []string,
+	hostsMap map[string][]RowInfo,
+	cnlRowURLs map[int]string,
+	decryptedRowURLs map[int]string,
+	failedRowMessages map[int]string,
+	harvestedCache map[int]string,
+	decryptedStatus map[string][2]int,
+	showCNLBadge bool,
+	cfg *AppConfig,
+) ([]HostBatch, []string, bool) {
+	var sessionRecoveredByHostOrder []string
+	sessionRecoveredItemsByHost := make(map[string][]DisplayBatchItem)
+	var sessionRecoveredURLs []string
+	var statusBanners []string
+
+	buildRecoveredBatches := func() []HostBatch {
+		var out []HostBatch
+		for _, h := range sessionRecoveredByHostOrder {
+			if items := sessionRecoveredItemsByHost[h]; len(items) > 0 {
+				out = append(out, HostBatch{
+					Host:  h,
+					Items: items,
+				})
+			}
+		}
+		return out
+	}
+
+	const pageSize = 25
+	currentPage := 1
+
+	for !isPageClosed(b, activeContainerPage) {
+		totalFailed, failedHosts, failedByHost := countFailedRowsAndHosts(hostList, hostsMap, failedRowMessages)
+		if totalFailed == 0 {
+			// Scenario C: All failed links recovered! Update .txt files silently & return to Host Selection.
+			var exitBanners []string
+			for _, h := range sessionRecoveredByHostOrder {
+				totalHostRows := len(hostsMap[h])
+				var cumulativeForHost []ExtractedURL
+				for _, r := range hostsMap[h] {
+					if u, ok := decryptedRowURLs[r.Index]; ok && u != "" {
+						cumulativeForHost = append(cumulativeForHost, ExtractedURL{r.Filename, u})
+					}
+				}
+				_ = saveHostURLs(h, containerTitle, containerURL, cumulativeForHost, cfg)
+				decryptedStatus[h] = [2]int{len(cumulativeForHost), totalHostRows}
+			}
+			if cfg.GetBool("Output", "copy_to_clipboard", false) && len(sessionRecoveredURLs) > 0 {
+				if copyTextToClipboard(strings.Join(sessionRecoveredURLs, "\n")) {
+					exitBanners = append(exitBanners,
+						fmt.Sprintf("%s✓ Auto-copied %d recovered URL(s) to Windows Clipboard!%s",
+							Bold+AccentMauve, len(sessionRecoveredURLs), Reset))
+				}
+			}
+			if len(sessionRecoveredURLs) > 0 {
+				exitBanners = append(exitBanners,
+					fmt.Sprintf("%s✓ All %d failed link(s) recovered! Press%s %s[V]%s %sto view extracted links or%s %s[C]%s %sto copy the %d recovered URL(s).%s",
+						Bold+AccentGreen, len(sessionRecoveredURLs), Reset,
+						Bold+AccentTeal, Reset,
+						TextMuted, Reset,
+						Bold+AccentLavender, Reset,
+						TextMuted, len(sessionRecoveredURLs), Reset))
+			}
+			return buildRecoveredBatches(), exitBanners, false
+		}
+
+		var orderedFailedRows []RowInfo
+		for _, h := range failedHosts {
+			orderedFailedRows = append(orderedFailedRows, failedByHost[h]...)
+		}
+
+		totalPages := (totalFailed + pageSize - 1) / pageSize
+		if totalPages < 1 {
+			totalPages = 1
+		}
+		if currentPage > totalPages {
+			currentPage = totalPages
+		}
+
+		breadcrumb := "App / Container / Failed Links"
+		if totalPages > 1 {
+			breadcrumb = fmt.Sprintf("App / Container / Failed Links (Page %d of %d)", currentPage, totalPages)
+		}
+		printAppHeader(
+			breadcrumb,
+			!isDebug(cfg),
+			fmt.Sprintf("Failed Links — %s", containerTitle),
+		)
+
+		renderContainerInfoPanel(containerTitle, totalContainerLinks, len(hostList), "", 0, showCNLBadge)
+
+		if len(statusBanners) > 0 {
+			var bLines []string
+			bannerBorder := AccentGreen
+			for _, bMsg := range statusBanners {
+				bLines = append(bLines, "  "+bMsg)
+				if strings.Contains(bMsg, AccentCoral) {
+					bannerBorder = AccentCoral
+				} else if strings.Contains(bMsg, AccentAmber) && bannerBorder != AccentCoral {
+					bannerBorder = AccentAmber
+				}
+			}
+			printPanel(bLines, "", bannerBorder, 0, 1)
+			statusBanners = nil
+		}
+
+		const filenameColWidth = 53
+		cols := []tableCol{
+			{Header: "Key", Width: 6, Justify: "center", NoWrap: true},
+			{Header: "Host Provider", Width: 16, Justify: "left", NoWrap: true},
+			{Header: "Filename", Width: filenameColWidth, Justify: "left", NoWrap: true},
+			{Header: "Failure Reason", Width: 18, Justify: "right", NoWrap: true},
+		}
+
+		startIdx := (currentPage - 1) * pageSize
+		endIdx := startIdx + pageSize
+		if endIdx > totalFailed {
+			endIdx = totalFailed
+		}
+
+		var tblRows []tableRow
+		prevHost := ""
+		for idx := startIdx; idx < endIdx; idx++ {
+			r := orderedFailedRows[idx]
+			itemNum := idx + 1
+			if prevHost != "" && prevHost != r.Host {
+				tblRows = append(tblRows, tableRow{IsSection: true})
+			}
+			prevHost = r.Host
+
+			keyStr := fmt.Sprintf("%s[%d]%s", Bold+AccentTeal, itemNum, Reset)
+			fileCell := truncateMiddlePlain(r.Filename, filenameColWidth, TextMain)
+			reasonCell := formatFailureReasonBadge(failedRowMessages[r.Index])
+
+			tblRows = append(tblRows, tableRow{Cells: []string{
+				keyStr,
+				TextMain + r.Host + Reset,
+				fileCell,
+				reasonCell,
+			}})
+		}
+
+		tblRows = append(tblRows, tableRow{IsSection: true})
+		if currentPage < totalPages {
+			nextStart := currentPage*pageSize + 1
+			nextEnd := (currentPage + 1) * pageSize
+			if nextEnd > totalFailed {
+				nextEnd = totalFailed
+			}
+			tblRows = append(tblRows, tableRow{Cells: []string{
+				Bold + AccentAmber + "[N]" + Reset,
+				Bold + AccentAmber + "Next Page ▶" + Reset,
+				fmt.Sprintf("%sView failed links %d–%d (Page %d of %d)%s",
+					AccentAmber, nextStart, nextEnd, currentPage+1, totalPages, Reset),
+				"",
+			}})
+		}
+		if currentPage > 1 {
+			prevStart := (currentPage-2)*pageSize + 1
+			prevEnd := (currentPage - 1) * pageSize
+			tblRows = append(tblRows, tableRow{Cells: []string{
+				Bold + AccentLavender + "[P]" + Reset,
+				Bold + AccentLavender + "◀ Previous Page" + Reset,
+				fmt.Sprintf("%sView failed links %d–%d (Page %d of %d)%s",
+					AccentLavender, prevStart, prevEnd, currentPage-1, totalPages, Reset),
+				"",
+			}})
+		}
+
+		fHostWord := "host"
+		if len(failedHosts) != 1 {
+			fHostWord = "hosts"
+		}
+		tblRows = append(tblRows, tableRow{Cells: []string{
+			Bold + AccentGreen + "[A]" + Reset,
+			Bold + TextMain + "Retry All Failed" + Reset,
+			fmt.Sprintf("%sRe-run decryption for all %d failed link(s) (%d %s)%s",
+				TextMuted, totalFailed, len(failedHosts), fHostWord, Reset),
+			"",
+		}})
+
+		if len(failedHosts) > 1 {
+			tblRows = append(tblRows, tableRow{Cells: []string{
+				Bold + AccentTeal + "[H]" + Reset,
+				TextMain + "Retry by Host" + Reset,
+				fmt.Sprintf("%sSelect a single host to retry its failed links (%d hosts)%s",
+					TextMuted, len(failedHosts), Reset),
+				"",
+			}})
+		}
+
+		if len(sessionRecoveredURLs) > 0 {
+			tblRows = append(tblRows, tableRow{Cells: []string{
+				Bold + AccentLavender + "[C]" + Reset,
+				Bold + TextMain + "Copy Recovered URLs" + Reset,
+				fmt.Sprintf("%sCopy %d newly recovered URL(s) from retries to Clipboard%s",
+					TextMuted, len(sessionRecoveredURLs), Reset),
+				"",
+			}})
+		}
+
+		tblRows = append(tblRows, tableRow{Cells: []string{
+			Bold + AccentAmber + "[Esc]" + Reset,
+			TextMuted + "Back" + Reset,
+			TextMuted + "Return to Host Selection" + Reset,
+			"",
+		}})
+
+		panelTitle := fmt.Sprintf("%sFAILED LINKS%s %s(%d failed, %d %s)%s",
+			Bold+AccentCoral, Reset,
+			TextMain, totalFailed, len(failedHosts), fHostWord, Reset)
+		panelBorder := AccentCoral
+		if totalPages > 1 {
+			navHint := "Press [N] for Next Page"
+			if currentPage == totalPages {
+				navHint = "Press [P] for Previous Page"
+			} else if currentPage > 1 {
+				navHint = "Press [N] Next Page  /  [P] Previous Page"
+			}
+			panelTitle = fmt.Sprintf("%sPAGE %d OF %d%s %s(Showing Failed Links %d–%d of %d)%s %s│%s %s%s%s",
+				Bold+AccentAmber, currentPage, totalPages, Reset,
+				TextMain, startIdx+1, endIdx, totalFailed, Reset,
+				BorderSubtle, Reset,
+				Bold+AccentTeal, navHint, Reset)
+		}
+
+		printPanel(renderTable(cols, tblRows, true, UIWidth-4), panelTitle, panelBorder, 0, 1)
+
+		fmt.Printf("  %sTip: Enter failed link numbers like%s %s1%s %sor%s %s1, 3%s %sor%s %s1-2%s %sor%s %sA%s %s(or press%s %s[Esc]%s %sto return).%s\n",
+			TextMuted, Reset,
+			Bold+AccentTeal, Reset,
+			TextMuted, Reset,
+			Bold+AccentTeal, Reset,
+			TextMuted, Reset,
+			Bold+AccentTeal, Reset,
+			TextMuted, Reset,
+			Bold+AccentGreen, Reset,
+			TextMuted, Reset,
+			Bold+AccentAmber, Reset,
+			TextMuted, Reset)
+
+		var promptParts []string
+		if totalFailed == 1 {
+			promptParts = append(promptParts, "1")
+		} else {
+			promptParts = append(promptParts, fmt.Sprintf("1-%d", totalFailed))
+		}
+		if currentPage < totalPages {
+			promptParts = append(promptParts, "N=Next")
+		}
+		if currentPage > 1 {
+			promptParts = append(promptParts, "P=Prev")
+		}
+		promptParts = append(promptParts, "A=Retry All")
+		if len(failedHosts) > 1 {
+			promptParts = append(promptParts, "H=Retry Host")
+		}
+		if len(sessionRecoveredURLs) > 0 {
+			promptParts = append(promptParts, "C=Copy Recovered")
+		}
+		promptParts = append(promptParts, "Esc=Back")
+
+		inp, ok := readTextWithEscAndAbort(
+			fmt.Sprintf("\n  %sSelect failed link(s) to retry [%s]: %s", AccentTeal, strings.Join(promptParts, ", "), Reset),
+			func() bool { return isPageClosed(b, activeContainerPage) },
+		)
+		if !ok || isPageClosed(b, activeContainerPage) {
+			if isPageClosed(b, activeContainerPage) {
+				return buildRecoveredBatches(), nil, true
+			}
+			break
+		}
+		trimmed := strings.TrimSpace(inp)
+		if trimmed == "" || strings.EqualFold(trimmed, "B") || strings.EqualFold(trimmed, "ESC") {
+			break
+		}
+		if totalPages > 1 && (strings.EqualFold(trimmed, "N") || strings.EqualFold(trimmed, "NEXT")) {
+			if currentPage < totalPages {
+				currentPage++
+			} else {
+				statusBanners = []string{fmt.Sprintf("%s! Already on the last page (Page %d of %d).%s", AccentAmber, currentPage, totalPages, Reset)}
+			}
+			continue
+		}
+		if totalPages > 1 && (strings.EqualFold(trimmed, "P") || strings.EqualFold(trimmed, "PREV")) {
+			if currentPage > 1 {
+				currentPage--
+			} else {
+				statusBanners = []string{fmt.Sprintf("%s! Already on the first page (Page 1 of %d).%s", AccentAmber, totalPages, Reset)}
+			}
+			continue
+		}
+		if len(sessionRecoveredURLs) > 0 && strings.EqualFold(trimmed, "C") {
+			if copyTextToClipboard(strings.Join(sessionRecoveredURLs, "\n")) {
+				statusBanners = []string{
+					fmt.Sprintf("%s✓ Copied %d newly recovered URL(s) to Windows Clipboard!%s",
+						Bold+AccentGreen, len(sessionRecoveredURLs), Reset),
+				}
+			} else {
+				statusBanners = []string{
+					fmt.Sprintf("%s! Could not copy recovered URLs to Windows Clipboard.%s", AccentCoral, Reset),
+				}
+			}
+			continue
+		}
+
+		var rowsToRetry []RowInfo
+
+		if len(failedHosts) > 1 && strings.EqualFold(trimmed, "H") {
+			var hostOpts []string
+			for i, h := range failedHosts {
+				hostOpts = append(hostOpts, fmt.Sprintf("%s[%d]%s %s%s%s %s(%d failed)%s",
+					Bold+AccentTeal, i+1, Reset,
+					TextMain, h, Reset,
+					AccentCoral, len(failedByHost[h]), Reset))
+			}
+			hostOpts = append(hostOpts, fmt.Sprintf("%s[Esc]%s %sCancel%s", Bold+AccentAmber, Reset, TextMuted, Reset))
+			fmt.Printf("\n  %sSelect host to retry:%s  %s\n", TextMuted, Reset, strings.Join(hostOpts, "   "))
+
+			hChoice := waitForSingleKey(
+				fmt.Sprintf("  %sPress host number [1-%d, Esc]: %s", AccentTeal, len(failedHosts), Reset),
+				[]string{"B"},
+				len(failedHosts),
+				func() bool { return isPageClosed(b, activeContainerPage) },
+				true,
+			)
+			if isPageClosed(b, activeContainerPage) {
+				return buildRecoveredBatches(), nil, true
+			}
+			hIdx, err := strconv.Atoi(hChoice)
+			if err != nil || hIdx < 1 || hIdx > len(failedHosts) {
+				continue
+			}
+			chosenHost := failedHosts[hIdx-1]
+			rowsToRetry = failedByHost[chosenHost]
+		} else {
+			indices, err := parseLinkSelectionInput(trimmed, totalFailed)
+			if err != nil {
+				statusBanners = []string{
+					fmt.Sprintf("%s! Invalid selection: %v. Try e.g. 1 or 1, 2 or A.%s", AccentAmber, err, Reset),
+				}
+				continue
+			}
+			for _, num := range indices {
+				rowsToRetry = append(rowsToRetry, orderedFailedRows[num-1])
+			}
+		}
+
+		if len(rowsToRetry) == 0 {
+			continue
+		}
+
+		// Group selected failed rows by host in container order
+		type retryHostJob struct {
+			Host string
+			Rows []RowInfo
+		}
+		groupedRetry := make(map[string][]RowInfo)
+		var retryHostOrder []string
+		for _, r := range rowsToRetry {
+			if _, exists := groupedRetry[r.Host]; !exists {
+				retryHostOrder = append(retryHostOrder, r.Host)
+			}
+			groupedRetry[r.Host] = append(groupedRetry[r.Host], r)
+		}
+		var retryJobs []retryHostJob
+		for _, h := range retryHostOrder {
+			retryJobs = append(retryJobs, retryHostJob{Host: h, Rows: groupedRetry[h]})
+		}
+
+		userCancelledRetry := false
+		browserClosedDuringRetry := false
+		recoveredInThisAttempt := 0
+		failedAgainInThisAttempt := 0
+		var updatedHostsInAttempt []string
+		useInstantCNL := cfg.GetBool("Behavior", "instant_cnl", true)
+
+		for _, job := range retryJobs {
+			if userCancelledRetry || browserClosedDuringRetry {
+				break
+			}
+			if isPageClosed(b, activeContainerPage) {
+				browserClosedDuringRetry = true
+				break
+			}
+
+			targetHost := job.Host
+			selectedRows := job.Rows
+			recoveredForHostInAttempt := 0
+
+			// If user re-enabled Instant CNL in Settings and CNL URLs are bound for all selected rows, recover instantaneously
+			canRecoverViaCNL := false
+			if useInstantCNL && len(selectedRows) > 0 {
+				allHaveCNL := true
+				for _, r := range selectedRows {
+					if cnlRowURLs[r.Index] == "" {
+						allHaveCNL = false
+						break
+					}
+				}
+				canRecoverViaCNL = allHaveCNL
+			}
+
+			if canRecoverViaCNL {
+				for _, r := range selectedRows {
+					finalURL := cnlRowURLs[r.Index]
+					decryptedRowURLs[r.Index] = finalURL
+					delete(failedRowMessages, r.Index)
+					recoveredInThisAttempt++
+					recoveredForHostInAttempt++
+					if len(sessionRecoveredItemsByHost[targetHost]) == 0 {
+						sessionRecoveredByHostOrder = append(sessionRecoveredByHostOrder, targetHost)
+					}
+					sessionRecoveredItemsByHost[targetHost] = append(sessionRecoveredItemsByHost[targetHost], DisplayBatchItem{
+						Filename: r.Filename,
+						URL:      finalURL,
+						Success:  true,
+					})
+					sessionRecoveredURLs = append(sessionRecoveredURLs, finalURL)
+				}
+			} else {
+				printAppHeader(
+					fmt.Sprintf("App / Container / Retrying Failed (%s)", targetHost),
+					!isDebug(cfg),
+					fmt.Sprintf("Retrying %s (%d failed links)...", targetHost, len(selectedRows)),
+				)
+				renderContainerInfoPanel(containerTitle, 0, 0, targetHost, len(selectedRows), false)
+				printCancelTip("Failed Links")
+				drainKeyboardBuffer()
+
+				// Clear any stale harvested /Link/ URL for the rows being retried so Step 1/2 clicks fresh
+				for _, r := range selectedRows {
+					delete(harvestedCache, r.Index)
+				}
+
+				type harvestedItem struct {
+					RowIndex int
+					Filename string
+					LinkURL  string
+				}
+				var harvestedLinks []harvestedItem
+
+				if !isDebug(cfg) {
+					renderProgressBarLine(0, len(selectedRows), 0)
+					for idx, row := range selectedRows {
+						if checkCancelKeyPressed() {
+							userCancelledRetry = true
+							break
+						}
+						if isPageClosed(b, activeContainerPage) {
+							browserClosedDuringRetry = true
+							break
+						}
+						linkURL, hErr := harvestIntermediateLinkURL(session, b, activeContainerPage, keepalivePage, row, cfg)
+						if errors.Is(hErr, ErrUserCancelled) {
+							userCancelledRetry = true
+							break
+						}
+						if errors.Is(hErr, ErrBrowserClosed) {
+							browserClosedDuringRetry = true
+							break
+						}
+						if linkURL != "" {
+							harvestedCache[row.Index] = linkURL
+							harvestedLinks = append(harvestedLinks, harvestedItem{row.Index, row.Filename, linkURL})
+						} else {
+							failedRowMessages[row.Index] = "[FAILED - Could not harvest /Link/ URL from row button]"
+							failedAgainInThisAttempt++
+						}
+						renderProgressBarLine(idx+1, len(selectedRows), idx+1)
+					}
+					fmt.Print("\n")
+				} else {
+					for _, row := range selectedRows {
+						if checkCancelKeyPressed() {
+							userCancelledRetry = true
+							break
+						}
+						if isPageClosed(b, activeContainerPage) {
+							browserClosedDuringRetry = true
+							break
+						}
+						linkURL, hErr := harvestIntermediateLinkURL(session, b, activeContainerPage, keepalivePage, row, cfg)
+						if errors.Is(hErr, ErrUserCancelled) {
+							userCancelledRetry = true
+							break
+						}
+						if errors.Is(hErr, ErrBrowserClosed) {
+							browserClosedDuringRetry = true
+							break
+						}
+						if linkURL != "" {
+							harvestedCache[row.Index] = linkURL
+							harvestedLinks = append(harvestedLinks, harvestedItem{row.Index, row.Filename, linkURL})
+						} else {
+							failedRowMessages[row.Index] = "[FAILED - Could not harvest /Link/ URL from row button]"
+							failedAgainInThisAttempt++
+						}
+					}
+				}
+
+				if userCancelledRetry || browserClosedDuringRetry {
+					break
+				}
+
+				fmt.Println()
+				const manualDecryptPageSize = 10
+				reqDelay := DefaultRequestDelay
+				for i, item := range harvestedLinks {
+					if checkCancelKeyPressed() {
+						userCancelledRetry = true
+						break
+					}
+					if isPageClosed(b, activeContainerPage) {
+						browserClosedDuringRetry = true
+						break
+					}
+
+					if !isDebug(cfg) && i > 0 && i%manualDecryptPageSize == 0 {
+						printAppHeader(
+							fmt.Sprintf("App / Container / Retrying Failed (%s)", targetHost),
+							true,
+							fmt.Sprintf("Retrying %s (%d failed links)...", targetHost, len(selectedRows)),
+						)
+						renderContainerInfoPanel(containerTitle, 0, 0, targetHost, len(selectedRows), false)
+						printCancelTip("Failed Links")
+						renderProgressBarLine(len(selectedRows), len(selectedRows), 0)
+						fmt.Print("\n\n")
+					}
+
+					setWindowTitle(fmt.Sprintf("[%02d/%02d] Retrying %s — %s", i+1, len(harvestedLinks), targetHost, containerTitle))
+					finalURL, rErr := resolveLinkSmart(
+						session,
+						b,
+						activeContainerPage,
+						workerHolder,
+						item.LinkURL,
+						item.Filename,
+						i+1,
+						len(harvestedLinks),
+						cfg,
+					)
+					if errors.Is(rErr, ErrUserCancelled) {
+						userCancelledRetry = true
+						break
+					}
+					if errors.Is(rErr, ErrBrowserClosed) {
+						browserClosedDuringRetry = true
+						break
+					}
+
+					if finalURL != "" {
+						decryptedRowURLs[item.RowIndex] = finalURL
+						delete(failedRowMessages, item.RowIndex)
+						recoveredInThisAttempt++
+						recoveredForHostInAttempt++
+						if len(sessionRecoveredItemsByHost[targetHost]) == 0 {
+							sessionRecoveredByHostOrder = append(sessionRecoveredByHostOrder, targetHost)
+						}
+						sessionRecoveredItemsByHost[targetHost] = append(sessionRecoveredItemsByHost[targetHost], DisplayBatchItem{
+							Filename: item.Filename,
+							URL:      finalURL,
+							Success:  true,
+						})
+						sessionRecoveredURLs = append(sessionRecoveredURLs, finalURL)
+					} else {
+						failedRowMessages[item.RowIndex] = "[TIMEOUT - Failed to resolve within 20s]"
+						failedAgainInThisAttempt++
+					}
+
+					if reqDelay > 0 && i < len(harvestedLinks)-1 {
+						sleepSteps := int(reqDelay * 20)
+						if sleepSteps < 1 {
+							sleepSteps = 1
+						}
+						stepDur := time.Duration(reqDelay*float64(time.Second)) / time.Duration(sleepSteps)
+						for s := 0; s < sleepSteps; s++ {
+							if checkCancelKeyPressed() {
+								userCancelledRetry = true
+								break
+							}
+							time.Sleep(stepDur)
+						}
+						if userCancelledRetry {
+							break
+						}
+					}
+				}
+			}
+
+			if recoveredForHostInAttempt > 0 {
+				updatedHostsInAttempt = append(updatedHostsInAttempt, targetHost)
+				totalHostRows := len(hostsMap[targetHost])
+				var cumulativeForHost []ExtractedURL
+				for _, r := range hostsMap[targetHost] {
+					if u, ok := decryptedRowURLs[r.Index]; ok && u != "" {
+						cumulativeForHost = append(cumulativeForHost, ExtractedURL{r.Filename, u})
+					}
+				}
+				_ = saveHostURLs(targetHost, containerTitle, containerURL, cumulativeForHost, cfg)
+				decryptedStatus[targetHost] = [2]int{len(cumulativeForHost), totalHostRows}
+			}
+		}
+
+		if workerHolder.Page != nil {
+			safeClosePage(workerHolder.Page)
+			workerHolder.Page = nil
+		}
+
+		if browserClosedDuringRetry || isPageClosed(b, activeContainerPage) {
+			return buildRecoveredBatches(), nil, true
+		}
+
+		// If some failed links still remain (Scenario A or B), build feedback banners on Failed Links page
+		remFailed, _, _ := countFailedRowsAndHosts(hostList, hostsMap, failedRowMessages)
+		if remFailed > 0 {
+			if userCancelledRetry {
+				statusBanners = append(statusBanners,
+					fmt.Sprintf("%s! Retry cancelled by user ([Esc] / [X]).%s", AccentAmber, Reset))
+			}
+			if recoveredInThisAttempt > 0 {
+				if cfg.GetBool("Output", "copy_to_clipboard", false) {
+					_ = copyTextToClipboard(strings.Join(sessionRecoveredURLs, "\n"))
+				}
+				statusBanners = append(statusBanners,
+					fmt.Sprintf("%s✓ Recovered %d link(s) for [%s]! Press [C] to copy recovered URL(s).%s",
+						Bold+AccentGreen, recoveredInThisAttempt, strings.Join(updatedHostsInAttempt, ", "), Reset))
+			}
+			if failedAgainInThisAttempt > 0 {
+				statusBanners = append(statusBanners,
+					fmt.Sprintf("%s! %d retried link(s) failed again. Tip: You can retry again or switch Link Resolution Method to SINGLE TAB in Settings [S].%s",
+						AccentCoral, failedAgainInThisAttempt, Reset))
+			}
+		}
+	}
+
+	// User pressed [Esc] to return to Host Selection while some failed links still remain
+	var returnBanners []string
+	if len(sessionRecoveredURLs) > 0 {
+		for _, h := range sessionRecoveredByHostOrder {
+			totalHostRows := len(hostsMap[h])
+			var cumulativeForHost []ExtractedURL
+			for _, r := range hostsMap[h] {
+				if u, ok := decryptedRowURLs[r.Index]; ok && u != "" {
+					cumulativeForHost = append(cumulativeForHost, ExtractedURL{r.Filename, u})
+				}
+			}
+			_ = saveHostURLs(h, containerTitle, containerURL, cumulativeForHost, cfg)
+			decryptedStatus[h] = [2]int{len(cumulativeForHost), totalHostRows}
+		}
+		remFailed, _, _ := countFailedRowsAndHosts(hostList, hostsMap, failedRowMessages)
+		returnBanners = append(returnBanners,
+			fmt.Sprintf("%s✓ Recovered %d link(s) (%d failed remaining). Press [C] to copy the %d recovered URL(s) or [V] to view extracted links.%s",
+				Bold+AccentGreen, len(sessionRecoveredURLs), remFailed, len(sessionRecoveredURLs), Reset))
+	}
+	return buildRecoveredBatches(), returnBanners, false
 }
 
 // ==============================================================================
@@ -5921,6 +6742,38 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 		Rows []RowInfo
 	}
 
+	openFailedLinksHelper := func() bool {
+		recoveredBatches, retryBanners, browserClosed := showFailedLinksScreen(
+			session,
+			b,
+			activeContainerPage,
+			keepalivePage,
+			workerHolder,
+			containerTitle,
+			containerURL,
+			len(rows),
+			hostList,
+			hostsMap,
+			cnlRowURLs,
+			decryptedRowURLs,
+			failedRowMessages,
+			harvestedCache,
+			decryptedStatus,
+			len(cnlRowURLs) > 0 && (cfg.GetBool("Behavior", "instant_cnl", true) || isCNLOnlyContainer),
+			cfg,
+		)
+		if browserClosed {
+			return true
+		}
+		if len(recoveredBatches) > 0 {
+			lastDecryptedBatches = recoveredBatches
+		}
+		if len(retryBanners) > 0 {
+			lastActionBanners = retryBanners
+		}
+		return false
+	}
+
 	for !isPageClosed(b, activeContainerPage) {
 		session.SetPhase("IDLE")
 		activeCNLBadge := len(cnlRowURLs) > 0 && (cfg.GetBool("Behavior", "instant_cnl", true) || isCNLOnlyContainer)
@@ -5929,8 +6782,8 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 			hostList,
 			hostsMap,
 			decryptedRowURLs,
-			failedRowMessages,
 		)
+		totalFailed, failedHosts, failedByHost := countFailedRowsAndHosts(hostList, hostsMap, failedRowMessages)
 
 		lastBatchValidCount := 0
 		for _, batch := range lastDecryptedBatches {
@@ -5968,7 +6821,7 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 			{Header: "Host Provider", Width: 22, Justify: "left", NoWrap: true},
 			{Header: "Total Links", Width: 13, Justify: "left", NoWrap: true},
 			{Header: "Availability", Width: 0, Justify: "left", NoWrap: true},
-			{Header: "Decryption Status", Width: 22, Justify: "right", NoWrap: true},
+			{Header: "Decryption Status", Width: 24, Justify: "right", NoWrap: true},
 		}
 
 		var tblRows []tableRow
@@ -5976,12 +6829,17 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 			hRows := hostsMap[h]
 			totalH := len(hRows)
 			onlineH := 0
+			succH := 0
 			for _, r := range hRows {
 				if r.IsOnline {
 					onlineH++
 				}
+				if u, ok := decryptedRowURLs[r.Index]; ok && u != "" {
+					succH++
+				}
 			}
 			offlineH := totalH - onlineH
+			failH := len(failedByHost[h])
 
 			var healthStr string
 			if offlineH == 0 {
@@ -5994,12 +6852,16 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 			}
 
 			statusBadge := TextMuted + "Pending" + Reset
-			if st, ok := decryptedStatus[h]; ok {
-				if st[0] >= st[1] {
-					statusBadge = fmt.Sprintf("%s✓ Decrypted (%d/%d)%s", Bold+AccentGreen, st[0], st[1], Reset)
-				} else {
-					statusBadge = fmt.Sprintf("%s◐ Partial (%d/%d)%s", Bold+AccentAmber, st[0], st[1], Reset)
-				}
+			if succH >= totalH && totalH > 0 {
+				statusBadge = fmt.Sprintf("%s✓ Decrypted (%d/%d)%s", Bold+AccentGreen, succH, totalH, Reset)
+				decryptedStatus[h] = [2]int{succH, totalH}
+			} else if succH > 0 && failH > 0 {
+				statusBadge = fmt.Sprintf("%s◐ %d/%d%s %s(%d Failed)%s",
+					Bold+AccentAmber, succH, totalH, Reset, Bold+AccentCoral, failH, Reset)
+			} else if succH == 0 && failH > 0 {
+				statusBadge = fmt.Sprintf("%s✗ 0/%d (%d Failed)%s", Bold+AccentCoral, totalH, failH, Reset)
+			} else if succH > 0 {
+				statusBadge = fmt.Sprintf("%s◐ Partial (%d/%d)%s", Bold+AccentAmber, succH, totalH, Reset)
 			}
 
 			hostStyle := TextMuted
@@ -6044,6 +6906,19 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 			TextMuted + "Pick specific files (e.g. 1, 3, 4-6)" + Reset,
 			"",
 		}})
+		if totalFailed > 0 {
+			fHostWord := "host"
+			if len(failedHosts) != 1 {
+				fHostWord = "hosts"
+			}
+			tblRows = append(tblRows, tableRow{Cells: []string{
+				Bold + AccentCoral + "[R]" + Reset,
+				Bold + TextMain + "View / Retry Failed Links" + Reset,
+				fmt.Sprintf("%s%d failed%s", Bold+AccentCoral, totalFailed, Reset),
+				fmt.Sprintf("%sInspect & retry failed links (%d %s)%s", TextMuted, len(failedHosts), fHostWord, Reset),
+				"",
+			}})
+		}
 		if len(cumulativeEntries) > 0 {
 			hostWord := "host"
 			if len(extractedHosts) != 1 {
@@ -6099,6 +6974,10 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 
 		validKeys := []string{"A", "L"}
 		promptParts := []string{fmt.Sprintf("1-%d", len(hostList)), "A", "L"}
+		if totalFailed > 0 {
+			validKeys = append(validKeys, "R")
+			promptParts = append(promptParts, "R")
+		}
 		if len(cumulativeEntries) > 0 {
 			validKeys = append(validKeys, "V")
 			promptParts = append(promptParts, "V")
@@ -6131,8 +7010,14 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 			safeClosePage(workerHolder.Page)
 			safeClosePage(activeContainerPage)
 			return "NEW_CONTAINER"
+		} else if choice == "R" && totalFailed > 0 {
+			if openFailedLinksHelper() {
+				safeCloseBrowser(session)
+				return "BROWSER_CLOSED"
+			}
+			continue
 		} else if choice == "V" && len(cumulativeEntries) > 0 {
-			showExtractedLinksScreen(
+			nextAction := showExtractedLinksScreen(
 				b,
 				activeContainerPage,
 				containerTitle,
@@ -6144,6 +7029,12 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 				activeCNLBadge,
 				cfg,
 			)
+			if nextAction == "OPEN_FAILED_LINKS" {
+				if openFailedLinksHelper() {
+					safeCloseBrowser(session)
+					return "BROWSER_CLOSED"
+				}
+			}
 			continue
 		} else if choice == "C" && lastBatchValidCount > 0 {
 			var urlsToCopy []string
@@ -6187,6 +7078,7 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 				hostList,
 				hostsMap,
 				decryptedRowURLs,
+				failedRowMessages,
 				activeCNLBadge,
 				cfg,
 			)
@@ -6239,6 +7131,7 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 		lastActionBanners = nil
 		lastDecryptedBatches = nil
 		var allBatchURLsForClipboard []string
+		failedInThisBatch := 0
 
 		userCancelledBatch := false
 		browserClosedDuringBatch := false
@@ -6273,6 +7166,7 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 
 			var extractedForHost []ExtractedURL
 			var displayItemsForHost []DisplayBatchItem
+			failedForHostInBatch := 0
 
 			// Check if all selected rows for this host can be resolved instantaneously via CNL
 			canResolveAllViaCNL := false
@@ -6363,6 +7257,8 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 							harvestedLinks = append(harvestedLinks, harvestedItem{row.Index, row.Filename, linkURL})
 						} else {
 							failedRowMessages[row.Index] = "[FAILED - Could not harvest /Link/ URL from row button]"
+							failedInThisBatch++
+							failedForHostInBatch++
 							displayItemsForHost = append(displayItemsForHost, DisplayBatchItem{
 								row.Filename,
 								failedRowMessages[row.Index],
@@ -6404,6 +7300,8 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 							harvestedLinks = append(harvestedLinks, harvestedItem{row.Index, row.Filename, linkURL})
 						} else {
 							failedRowMessages[row.Index] = "[FAILED - Could not harvest /Link/ URL from row button]"
+							failedInThisBatch++
+							failedForHostInBatch++
 							displayItemsForHost = append(displayItemsForHost, DisplayBatchItem{
 								row.Filename,
 								failedRowMessages[row.Index],
@@ -6424,6 +7322,7 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 				}
 
 				fmt.Println()
+				const manualDecryptPageSize = 10
 				for i, item := range harvestedLinks {
 					if checkCancelKeyPressed() {
 						userCancelledBatch = true
@@ -6432,6 +7331,17 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 					if isPageClosed(b, activeContainerPage) {
 						browserClosedDuringBatch = true
 						break
+					}
+					if !isDebug(cfg) && i > 0 && i%manualDecryptPageSize == 0 {
+						printAppHeader(
+							fmt.Sprintf("App / Container / Decrypting (%s)", targetHost),
+							true,
+							fmt.Sprintf("Decrypting %s (%d links)...", targetHost, len(selectedRows)),
+						)
+						renderContainerInfoPanel(containerTitle, 0, 0, targetHost, len(selectedRows), false)
+						printCancelTip("Host Selection")
+						renderProgressBarLine(len(selectedRows), len(selectedRows), 0)
+						fmt.Print("\n\n")
 					}
 					if cachedFinal, ok := decryptedRowURLs[item.RowIndex]; ok && cachedFinal != "" {
 						delete(failedRowMessages, item.RowIndex)
@@ -6470,6 +7380,8 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 						allBatchURLsForClipboard = append(allBatchURLsForClipboard, finalURL)
 					} else {
 						failedRowMessages[item.RowIndex] = "[TIMEOUT - Failed to resolve within 20s]"
+						failedInThisBatch++
+						failedForHostInBatch++
 						displayItemsForHost = append(displayItemsForHost, DisplayBatchItem{
 							item.Filename,
 							failedRowMessages[item.RowIndex],
@@ -6516,7 +7428,7 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 					lastActionBanners = append(lastActionBanners, bannerMsg)
 				}
 				decryptedStatus[targetHost] = [2]int{len(cumulativeForHost), totalHostRows}
-			} else if !userCancelledBatch && !browserClosedDuringBatch {
+			} else if !userCancelledBatch && !browserClosedDuringBatch && failedForHostInBatch == 0 {
 				lastActionBanners = append(lastActionBanners,
 					fmt.Sprintf("%s! No final URLs were extracted for [%s].%s", AccentCoral, targetHost, Reset))
 			}
@@ -6534,6 +7446,14 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 				lastActionBanners = append(lastActionBanners,
 					fmt.Sprintf("%s✓ Auto-copied %d decrypted URL(s) to Windows Clipboard!%s", Bold+AccentMauve, len(allBatchURLsForClipboard), Reset))
 			}
+		}
+
+		if failedInThisBatch > 0 {
+			lastActionBanners = append(lastActionBanners,
+				fmt.Sprintf("%s! %d link(s) failed or timed out during resolution. Press%s %s[R]%s %sto view & retry failed links.%s",
+					AccentCoral, failedInThisBatch, Reset,
+					Bold+AccentCoral, Reset,
+					AccentCoral, Reset))
 		}
 
 		if len(allBatchURLsForClipboard) > 0 {
