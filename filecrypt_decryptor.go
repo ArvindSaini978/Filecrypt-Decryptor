@@ -1,5 +1,5 @@
 // ==============================================================================
-// Filecrypt Decryptor v2.0.0 (Go Native Engine)
+// Filecrypt Decryptor v2.1.0 (Go Native Engine)
 // Copyright (C) 2026 ArvindSaini978 (https://github.com/ArvindSaini978)
 // Repository: https://github.com/ArvindSaini978/Filecrypt-Decryptor
 //
@@ -62,7 +62,7 @@ import (
 const (
 	UIWidth             = 108
 	AppTitle            = "FILECRYPT DECRYPTOR"
-	AppVersion          = "v2.0.0"
+	AppVersion          = "v2.1.0"
 	AppAuthor           = "ArvindSaini978"
 	AppRepoURL          = "https://github.com/ArvindSaini978/Filecrypt-Decryptor"
 	AppReleasesURL      = "https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases"
@@ -101,6 +101,7 @@ var (
 	ConfigPath string
 	ansiRegex  = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
+	ActiveSession          *SessionHolder
 	ErrUserCancelled       = errors.New("cancelled by user")
 	ErrBrowserClosed       = errors.New("browser or tab closed")
 	ErrNetworkDisconnected = errors.New("network or internet disconnected")
@@ -897,6 +898,22 @@ func drainKeyboardBuffer() {
 	}
 }
 
+func printGoodbyeMessage() {
+	fmt.Printf("\n  %s◆%s %sThank you for using %s%s %s%s %s— Goodbye!%s\n\n",
+		Bold+AccentTeal, Reset,
+		TextMuted,
+		Bold+TextMain, AppTitle, AppVersion, Reset,
+		AccentTeal, Reset)
+	time.Sleep(750 * time.Millisecond)
+}
+
+func exitCleanly() {
+	safeCloseBrowser(ActiveSession)
+	cleanupOldExecutableArtifact()
+	printGoodbyeMessage()
+	os.Exit(0)
+}
+
 func checkCancelKeyPressed() bool {
 	if runtime.GOOS != "windows" {
 		return false
@@ -904,8 +921,7 @@ func checkCancelKeyPressed() bool {
 	for kbhit() {
 		ch := getwch()
 		if ch == 0x03 {
-			fmt.Printf("\n  %sExited cleanly.%s\n", AccentAmber, Reset)
-			os.Exit(0)
+			exitCleanly()
 		}
 		if ch == 0x00 || ch == 0xe0 {
 			if kbhit() {
@@ -1286,6 +1302,88 @@ func printPanel(lines []string, title string, borderColor string, padY int, padX
 	fmt.Println(renderPanel(lines, title, borderColor, padY, padX))
 }
 
+func renderDismissiblePanel(lines []string, title string, borderColor string, padY int, padX int) string {
+	innerWidth := UIWidth - 2
+	contentWidth := innerWidth - (padX * 2)
+	padXStr := strings.Repeat(" ", padX)
+
+	rightBadge := " " + Bold + borderColor + "[D] Dismiss" + Reset + " "
+	rightBadgeW := visibleWidth(rightBadge)
+
+	var sb strings.Builder
+
+	if title == "" {
+		rem := innerWidth - 1 - rightBadgeW
+		if rem < 1 {
+			rem = 1
+		}
+		sb.WriteString(borderColor)
+		sb.WriteString("╭")
+		sb.WriteString(strings.Repeat("─", rem))
+		sb.WriteString(Reset)
+		sb.WriteString(rightBadge)
+		sb.WriteString(borderColor)
+		sb.WriteString("─╮")
+		sb.WriteString(Reset)
+		sb.WriteString("\n")
+	} else {
+		titleSegmented := " " + title + " "
+		tWidth := visibleWidth(titleSegmented)
+		rem := innerWidth - 2 - tWidth - rightBadgeW
+		if rem < 1 {
+			rem = 1
+		}
+		sb.WriteString(borderColor)
+		sb.WriteString("╭─")
+		sb.WriteString(Reset)
+		sb.WriteString(titleSegmented)
+		sb.WriteString(borderColor)
+		sb.WriteString(strings.Repeat("─", rem))
+		sb.WriteString(Reset)
+		sb.WriteString(rightBadge)
+		sb.WriteString(borderColor)
+		sb.WriteString("─╮")
+		sb.WriteString(Reset)
+		sb.WriteString("\n")
+	}
+
+	emptyLine := borderColor + "│" + Reset + strings.Repeat(" ", innerWidth) + borderColor + "│" + Reset + "\n"
+	for i := 0; i < padY; i++ {
+		sb.WriteString(emptyLine)
+	}
+
+	for _, rawLine := range lines {
+		for _, l := range wrapStyledText(rawLine, contentWidth) {
+			padded := padRight(l, contentWidth)
+			sb.WriteString(borderColor)
+			sb.WriteString("│")
+			sb.WriteString(Reset)
+			sb.WriteString(padXStr)
+			sb.WriteString(padded)
+			sb.WriteString(padXStr)
+			sb.WriteString(borderColor)
+			sb.WriteString("│")
+			sb.WriteString(Reset)
+			sb.WriteString("\n")
+		}
+	}
+
+	for i := 0; i < padY; i++ {
+		sb.WriteString(emptyLine)
+	}
+
+	sb.WriteString(borderColor)
+	sb.WriteString("╰")
+	sb.WriteString(strings.Repeat("─", innerWidth))
+	sb.WriteString("╯")
+	sb.WriteString(Reset)
+	return sb.String()
+}
+
+func printDismissiblePanel(lines []string, title string, borderColor string, padY int, padX int) {
+	fmt.Println(renderDismissiblePanel(lines, title, borderColor, padY, padX))
+}
+
 type tableCol struct {
 	Header  string
 	Width   int
@@ -1592,7 +1690,7 @@ func renderUpdateNotificationBanner(upInfo UpdateInfo) {
 		line = leftMsg + "  " + BorderSubtle + "│" + Reset + "  " + rightMsg
 	}
 	title := Bold + AccentAmber + "Update Notification" + Reset
-	printPanel([]string{line}, title, AccentAmber, 0, 2)
+	printDismissiblePanel([]string{line}, title, AccentAmber, 0, 2)
 }
 
 func renderSettingsPreviewPanel(cfg *AppConfig) {
@@ -2067,7 +2165,7 @@ func validateAndLoadConfig() *AppConfig {
 		}
 
 		if len(errs) == 0 {
-			// Detect any deprecated v2.0.0 keys (executable_path, profile_directory, request_delay)
+			// Detect any deprecated legacy keys (executable_path, profile_directory, request_delay)
 			for sec, kv := range cfg.data {
 				defaultKeys, secExists := DefaultConfigMap[sec]
 				if !secExists {
@@ -2081,7 +2179,7 @@ func validateAndLoadConfig() *AppConfig {
 				}
 			}
 
-			// Silently backfill newly added v2.1.0 keys when upgrading from older v2.0.0 configs
+			// Silently backfill newly added v2.1.0 keys when upgrading from older configs
 			if cfg.HasSection("General") && !cfg.HasOption("General", "check_for_updates") {
 				cfg.Set("General", "check_for_updates", DefaultConfigMap["General"]["check_for_updates"])
 				needsCleanRewrite = true
@@ -2283,11 +2381,11 @@ func openURLInBrowser(targetURL string) {
 }
 
 func readTextWithEsc(prompt string) (string, bool) {
-	text, ok, _ := readTextWithEscOrRefresh(prompt, nil)
+	text, ok, _ := readTextWithEscOrRefresh(prompt, nil, nil)
 	return text, ok
 }
 
-func readTextWithEscOrRefresh(prompt string, refreshCheckFn func() bool) (string, bool, bool) {
+func readTextWithEscOrRefresh(prompt string, instantKeys []string, refreshCheckFn func() bool) (string, bool, bool) {
 	fmt.Print(prompt)
 
 	if runtime.GOOS != "windows" {
@@ -2297,6 +2395,11 @@ func readTextWithEscOrRefresh(prompt string, refreshCheckFn func() bool) (string
 	}
 
 	drainKeyboardBuffer()
+
+	instantSet := make(map[string]bool)
+	for _, k := range instantKeys {
+		instantSet[strings.ToUpper(strings.TrimSpace(k))] = true
+	}
 
 	var chars []rune
 	for {
@@ -2310,8 +2413,7 @@ func readTextWithEscOrRefresh(prompt string, refreshCheckFn func() bool) (string
 			ch := getwch()
 
 			if ch == 0x03 {
-				fmt.Printf("\n  %sExited cleanly.%s\n", AccentAmber, Reset)
-				os.Exit(0)
+				exitCleanly()
 			}
 
 			if ch == 0x1b {
@@ -2342,6 +2444,15 @@ func readTextWithEscOrRefresh(prompt string, refreshCheckFn func() bool) (string
 			}
 
 			if unicode.IsPrint(ch) {
+				chUp := strings.ToUpper(string(ch))
+				if len(chars) == 0 && instantSet[chUp] {
+					// Brief 25ms check so a clipboard paste is never mistaken for a single keypress
+					time.Sleep(25 * time.Millisecond)
+					if !kbhit() {
+						fmt.Printf("%s%s%s\n", Bold+AccentTeal, chUp, Reset)
+						return chUp, true, false
+					}
+				}
 				chars = append(chars, ch)
 				fmt.Print(string(ch))
 			}
@@ -2350,7 +2461,7 @@ func readTextWithEscOrRefresh(prompt string, refreshCheckFn func() bool) (string
 	}
 }
 
-func readTextWithEscAndAbort(prompt string, abortCheckFn func() bool) (string, bool) {
+func readTextWithEscAndAbort(prompt string, instantKeys []string, abortCheckFn func() bool) (string, bool) {
 	fmt.Print(prompt)
 
 	if runtime.GOOS != "windows" {
@@ -2360,6 +2471,11 @@ func readTextWithEscAndAbort(prompt string, abortCheckFn func() bool) (string, b
 	}
 
 	drainKeyboardBuffer()
+
+	instantSet := make(map[string]bool)
+	for _, k := range instantKeys {
+		instantSet[strings.ToUpper(strings.TrimSpace(k))] = true
+	}
 
 	var chars []rune
 	for {
@@ -2371,8 +2487,7 @@ func readTextWithEscAndAbort(prompt string, abortCheckFn func() bool) (string, b
 			ch := getwch()
 
 			if ch == 0x03 {
-				fmt.Printf("\n  %sExited cleanly.%s\n", AccentAmber, Reset)
-				os.Exit(0)
+				exitCleanly()
 			}
 
 			if ch == 0x1b {
@@ -2403,6 +2518,14 @@ func readTextWithEscAndAbort(prompt string, abortCheckFn func() bool) (string, b
 			}
 
 			if unicode.IsPrint(ch) {
+				chUp := strings.ToUpper(string(ch))
+				if len(chars) == 0 && instantSet[chUp] {
+					time.Sleep(25 * time.Millisecond)
+					if !kbhit() {
+						fmt.Printf("%s%s%s\n", Bold+AccentTeal, chUp, Reset)
+						return chUp, true
+					}
+				}
 				chars = append(chars, ch)
 				fmt.Print(string(ch))
 			}
@@ -2505,8 +2628,7 @@ func waitForSingleKey(prompt string, validLetters []string, maxNum int, abortChe
 			ch := getwch()
 
 			if ch == 0x03 {
-				fmt.Printf("\n  %sExited cleanly.%s\n", AccentAmber, Reset)
-				os.Exit(0)
+				exitCleanly()
 			}
 
 			if ch == 0x1b && allowEsc {
@@ -2609,8 +2731,9 @@ func showDedicatedUpdateScreen(session *SessionHolder, parentPath string) {
 		infoTitle := Bold + TextMain + "Update Available" + Reset
 		printPanel(infoLines, infoTitle, BorderAccent, 1, 2)
 
-		if statusBanner != "" {
-			printPanel([]string{"  " + statusBanner}, "", statusBorder, 0, 1)
+		hasBanner := statusBanner != ""
+		if hasBanner {
+			printDismissiblePanel([]string{"  " + statusBanner}, "", statusBorder, 0, 1)
 		}
 
 		cols := []tableCol{
@@ -2663,10 +2786,16 @@ func showDedicatedUpdateScreen(session *SessionHolder, parentPath string) {
 			validKeys = []string{"U", "G", "C", "B"}
 			promptText = fmt.Sprintf("\n  %sPress [U] Download & Install Now, [G] Download, [C] Changelog, or [Esc]: %s", AccentTeal, Reset)
 		}
+		if hasBanner {
+			validKeys = append(validKeys, "D")
+		}
 
 		key := waitForSingleKey(promptText, validKeys, 0, nil, true)
 		if key == "ESC" || key == "B" || key == "" {
 			return
+		} else if key == "D" && hasBanner {
+			statusBanner = ""
+			continue
 		} else if key == "C" {
 			targetURL := upInfo.ReleasePageURL
 			if targetURL == "" {
@@ -2712,9 +2841,9 @@ func showAboutLicenseScreen(session *SessionHolder) {
 	for {
 		printAppHeader("App / About & License", true, "")
 
-		if statusBanner != "" {
-			printPanel([]string{"  " + statusBanner}, "", statusBorder, 0, 1)
-			statusBanner = ""
+		hasBanner := statusBanner != ""
+		if hasBanner {
+			printDismissiblePanel([]string{"  " + statusBanner}, "", statusBorder, 0, 1)
 		}
 
 		upInfo := getUpdateInfo()
@@ -2759,7 +2888,8 @@ func showAboutLicenseScreen(session *SessionHolder) {
 			cmdLine,
 		}
 
-		printPanel(aboutLines, "", BorderSubtle, 1, 2)
+		aboutPanelTitle := Bold + TextMain + "About & License" + Reset + TextMuted + " (Application Information & Updates)" + Reset
+		printPanel(aboutLines, aboutPanelTitle, BorderSubtle, 1, 2)
 
 		validKeys := []string{"G", "L", "C", "B", "I"}
 		promptStr := fmt.Sprintf("\n  %sPress [G] GitHub Repo, [L] License, [C] Check Updates, or [Esc] to return: %s", AccentTeal, Reset)
@@ -2767,12 +2897,20 @@ func showAboutLicenseScreen(session *SessionHolder) {
 			validKeys = append(validKeys, "U")
 			promptStr = fmt.Sprintf("\n  %sPress [U] Update Page, [G] GitHub Repo, [L] License, [C] Check Updates, or [Esc]: %s", AccentTeal, Reset)
 		}
+		if hasBanner {
+			validKeys = append(validKeys, "D")
+		}
 
 		key := waitForSingleKey(promptStr, validKeys, 0, nil, true)
-		if key == "G" {
+		if key == "D" && hasBanner {
+			statusBanner = ""
+			continue
+		} else if key == "G" {
+			statusBanner = ""
 			openURLInBrowser(AppRepoURL)
 			continue
 		} else if key == "L" {
+			statusBanner = ""
 			openURLInBrowser(AppLicenseURL)
 			continue
 		} else if key == "C" {
@@ -2790,6 +2928,7 @@ func showAboutLicenseScreen(session *SessionHolder) {
 			}
 			continue
 		} else if key == "U" && upInfo.Available {
+			statusBanner = ""
 			showDedicatedUpdateScreen(session, "App / About & License")
 			continue
 		}
@@ -2842,8 +2981,9 @@ func chooseSettingOptionSubmenu(cfg *AppConfig, settingID string, parentPath str
 		}
 		printPanel(infoLines, infoTitle, BorderSubtle, 0, 2)
 
-		if warningBanner != "" {
-			printPanel([]string{"  " + warningBanner}, "", AccentAmber, 0, 1)
+		hasBanner := warningBanner != ""
+		if hasBanner {
+			printDismissiblePanel([]string{"  " + warningBanner}, "", AccentAmber, 0, 1)
 		}
 
 		var cols []tableCol
@@ -2927,14 +3067,22 @@ func chooseSettingOptionSubmenu(cfg *AppConfig, settingID string, parentPath str
 		tblLines := renderTable(cols, rows, false, UIWidth-4)
 		printPanel(tblLines, optionsTitle, BorderSubtle, 0, 1)
 
+		validKeys := []string{"R", "B"}
+		if hasBanner {
+			validKeys = append(validKeys, "D")
+		}
 		choice := waitForSingleKey(
 			fmt.Sprintf("\n  %sSelect option [1-%d, R, Esc]: %s", AccentTeal, len(meta.Options), Reset),
-			[]string{"R", "B"},
+			validKeys,
 			len(meta.Options), nil, true,
 		)
 
 		if choice == "ESC" || choice == "B" || choice == "" {
 			return ""
+		}
+		if choice == "D" && hasBanner {
+			warningBanner = ""
+			continue
 		}
 
 		if choice == "R" {
@@ -2986,12 +3134,13 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 
 		printAppHeader(settingsPath, true, "")
 
-		if statusBanner != "" {
+		hasBanner := statusBanner != ""
+		if hasBanner {
 			bannerBorder := AccentGreen
 			if strings.Contains(statusBanner, AccentAmber) || strings.Contains(statusBanner, AccentCoral) {
 				bannerBorder = AccentAmber
 			}
-			printPanel([]string{"  " + statusBanner}, "", bannerBorder, 0, 1)
+			printDismissiblePanel([]string{"  " + statusBanner}, "", bannerBorder, 0, 1)
 		}
 
 		cols := []tableCol{
@@ -3238,14 +3387,21 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 		tblLines := renderTable(cols, rows, false, UIWidth-4)
 		printPanel(tblLines, panelTitle, BorderSubtle, 0, 1)
 
+		validKeys := []string{"R", "E", "B"}
+		if hasBanner {
+			validKeys = append(validKeys, "D")
+		}
 		key := waitForSingleKey(
 			fmt.Sprintf("\n  %sSelect a setting [1-%d, R, E, Esc]: %s", AccentTeal, totalSettings, Reset),
-			[]string{"R", "E", "B"},
+			validKeys,
 			totalSettings, nil, true,
 		)
 
 		if key == "ESC" || key == "B" || key == "" {
 			break
+		} else if key == "D" && hasBanner {
+			statusBanner = ""
+			continue
 		} else if _, ok := SettingsMetadata[key]; ok {
 			msg := chooseSettingOptionSubmenu(cfg, key, settingsPath)
 			if msg != "" {
@@ -3910,7 +4066,7 @@ func normalizeHostDomain(rawHost string) string {
 		return "clicknupload"
 	case strings.HasSuffix(h, ".fikper.com") || h == "fikper.com":
 		return "fikper.com"
-	case strings.HasSuffix(h, ".Keep2Share.cc") || h == "k2s.cc" || strings.HasSuffix(h, ".k2s.cc") || h == "keep2share.cc":
+	case strings.HasSuffix(h, ".keep2share.cc") || h == "k2s.cc" || strings.HasSuffix(h, ".k2s.cc") || h == "keep2share.cc":
 		return "k2s.cc"
 	}
 
@@ -5063,6 +5219,7 @@ func resolveLinkSmart(
 		return "", nil
 	}
 }
+
 func waitForTableOrCaptcha(b *rod.Browser, keepalivePage *rod.Page, cfg *AppConfig) (*rod.Page, error) {
 	announcedCaptcha := false
 	drainKeyboardBuffer()
@@ -5308,9 +5465,9 @@ func promptIndividualLinkSelection(
 
 		renderContainerInfoPanel(containerTitle, totalLinks, len(hostList), "", 0, showCNLBadge)
 
-		if warningMsg != "" {
-			printPanel([]string{"  " + warningMsg}, "", AccentAmber, 0, 1)
-			warningMsg = ""
+		hasWarning := warningMsg != ""
+		if hasWarning {
+			printDismissiblePanel([]string{"  " + warningMsg}, "", AccentAmber, 0, 1)
 		}
 
 		const filenameColWidth = 59
@@ -5405,7 +5562,7 @@ func promptIndividualLinkSelection(
 			"",
 		}})
 
-		panelTitle := ""
+		panelTitle := Bold + TextMain + "Select Individual Links" + Reset + fmt.Sprintf("%s (Showing %d of %d)%s", TextMuted, totalLinks, totalLinks, Reset)
 		panelBorder := BorderSubtle
 		if totalPages > 1 {
 			navHint := "Press [N] for Next Page"
@@ -5424,7 +5581,7 @@ func promptIndividualLinkSelection(
 
 		printPanel(renderTable(cols, tblRows, true, UIWidth-4), panelTitle, panelBorder, 0, 1)
 
-		fmt.Printf("  %sTip: Enter link numbers like%s %s1%s %sor%s %s1, 3, 5%s %sor%s %s2-6%s %sor%s %sA%s %s(or press%s %s[Esc]%s %sto return).%s\n",
+		fmt.Printf("  %sTip: Enter link numbers like%s %s1%s %sor%s %s1, 3, 5%s %sor%s %s2-6%s %sor press%s %s[A]%s %s/%s %s[Esc]%s %sinstantly.%s\n",
 			TextMuted, Reset,
 			Bold+AccentTeal, Reset,
 			TextMuted, Reset,
@@ -5444,18 +5601,31 @@ func promptIndividualLinkSelection(
 		}
 
 		var promptParts []string
-		promptParts = append(promptParts, fmt.Sprintf("1-%d", totalLinks))
+		var instantKeys []string
+		if totalLinks == 1 {
+			promptParts = append(promptParts, "1")
+		} else {
+			promptParts = append(promptParts, fmt.Sprintf("1-%d", totalLinks))
+		}
+		if totalPages > 1 {
+			instantKeys = append(instantKeys, "N", "P")
+		}
 		if currentPage < totalPages {
 			promptParts = append(promptParts, "N=Next Page")
 		}
 		if currentPage > 1 {
 			promptParts = append(promptParts, "P=Prev Page")
 		}
+		instantKeys = append(instantKeys, "A", "B")
+		if hasWarning {
+			instantKeys = append(instantKeys, "D")
+		}
 		promptParts = append(promptParts, "A", "Esc")
 		promptHint := strings.Join(promptParts, ", ")
 
 		inp, ok := readTextWithEscAndAbort(
 			fmt.Sprintf("\n  %sSelect link(s) to decrypt [%s]: %s", AccentTeal, promptHint, Reset),
+			instantKeys,
 			func() bool { return isPageClosed(b, activeContainerPage) },
 		)
 		if !ok || isPageClosed(b, activeContainerPage) {
@@ -5464,8 +5634,13 @@ func promptIndividualLinkSelection(
 		if inp == "" || strings.EqualFold(inp, "B") || strings.EqualFold(inp, "ESC") {
 			return nil, false
 		}
+		if hasWarning && strings.EqualFold(inp, "D") {
+			warningMsg = ""
+			continue
+		}
 		if totalPages > 1 && (strings.EqualFold(inp, "N") || strings.EqualFold(inp, "NEXT")) {
 			if currentPage < totalPages {
+				warningMsg = ""
 				currentPage++
 			} else {
 				warningMsg = fmt.Sprintf("%s! You are already on the last page (Page %d of %d). Press [P] for Previous Page.%s", AccentAmber, currentPage, totalPages, Reset)
@@ -5474,6 +5649,7 @@ func promptIndividualLinkSelection(
 		}
 		if totalPages > 1 && (strings.EqualFold(inp, "P") || strings.EqualFold(inp, "PREV")) {
 			if currentPage > 1 {
+				warningMsg = ""
 				currentPage--
 			} else {
 				warningMsg = fmt.Sprintf("%s! You are already on the first page (Page 1 of %d). Press [N] for Next Page.%s", AccentAmber, totalPages, Reset)
@@ -5710,9 +5886,9 @@ func showExtractedLinksScreen(
 
 		printPanel(linkLines, panelTitle, panelBorder, 0, 2)
 
-		if statusBanner != "" {
-			printPanel([]string{"  " + statusBanner}, "", statusBorder, 0, 1)
-			statusBanner = ""
+		hasBanner := statusBanner != ""
+		if hasBanner {
+			printDismissiblePanel([]string{"  " + statusBanner}, "", statusBorder, 0, 1)
 		}
 
 		cols := []tableCol{
@@ -5844,6 +6020,9 @@ func showExtractedLinksScreen(
 			validKeys = append(validKeys, "O")
 			promptParts = append(promptParts, "O=Folder")
 		}
+		if hasBanner {
+			validKeys = append(validKeys, "D")
+		}
 		validKeys = append(validKeys, "B", "V")
 		promptParts = append(promptParts, "Esc=Back")
 
@@ -5853,7 +6032,8 @@ func showExtractedLinksScreen(
 			TextMuted + "Return to container host list" + Reset,
 		}})
 
-		printPanel(renderTable(cols, ctrlRows, false, UIWidth-4), "", BorderSubtle, 0, 1)
+		actionTitle := TextMuted + "Select an Action" + Reset
+		printPanel(renderTable(cols, ctrlRows, false, UIWidth-4), actionTitle, BorderSubtle, 0, 1)
 
 		key := waitForSingleKey(
 			fmt.Sprintf("\n  %sPress key [%s]: %s", AccentTeal, strings.Join(promptParts, ", "), Reset),
@@ -5865,11 +6045,16 @@ func showExtractedLinksScreen(
 
 		if key == "" || key == "ESC" || key == "B" || key == "V" || isPageClosed(b, activeContainerPage) {
 			return ""
+		} else if key == "D" && hasBanner {
+			statusBanner = ""
+			continue
 		} else if key == "R" && totalFailed > 0 {
 			return "OPEN_FAILED_LINKS"
 		} else if key == "N" && currentPage < totalPages {
+			statusBanner = ""
 			currentPage++
 		} else if key == "P" && currentPage > 1 {
+			statusBanner = ""
 			currentPage--
 		} else if key == "A" && activeHostFilter != "" {
 			activeHostFilter = ""
@@ -6106,7 +6291,8 @@ func showFailedLinksScreen(
 
 		renderContainerInfoPanel(containerTitle, totalContainerLinks, len(hostList), "", 0, showCNLBadge)
 
-		if len(statusBanners) > 0 {
+		hasBanner := len(statusBanners) > 0
+		if hasBanner {
 			var bLines []string
 			bannerBorder := AccentGreen
 			for _, bMsg := range statusBanners {
@@ -6117,8 +6303,7 @@ func showFailedLinksScreen(
 					bannerBorder = AccentAmber
 				}
 			}
-			printPanel(bLines, "", bannerBorder, 0, 1)
-			statusBanners = nil
+			printDismissiblePanel(bLines, "", bannerBorder, 0, 1)
 		}
 
 		const filenameColWidth = 53
@@ -6243,7 +6428,7 @@ func showFailedLinksScreen(
 
 		printPanel(renderTable(cols, tblRows, true, UIWidth-4), panelTitle, panelBorder, 0, 1)
 
-		fmt.Printf("  %sTip: Enter failed link numbers like%s %s1%s %sor%s %s1, 3%s %sor%s %s1-2%s %sor%s %sA%s %s(or press%s %s[Esc]%s %sto return).%s\n",
+		fmt.Printf("  %sTip: Enter failed link numbers like%s %s1%s %sor%s %s1, 3%s %sor%s %s1-2%s %sor press%s %s[A]%s %s/%s %s[Esc]%s %sinstantly.%s\n",
 			TextMuted, Reset,
 			Bold+AccentTeal, Reset,
 			TextMuted, Reset,
@@ -6257,10 +6442,14 @@ func showFailedLinksScreen(
 			TextMuted, Reset)
 
 		var promptParts []string
+		var instantKeys []string
 		if totalFailed == 1 {
 			promptParts = append(promptParts, "1")
 		} else {
 			promptParts = append(promptParts, fmt.Sprintf("1-%d", totalFailed))
+		}
+		if totalPages > 1 {
+			instantKeys = append(instantKeys, "N", "P")
 		}
 		if currentPage < totalPages {
 			promptParts = append(promptParts, "N=Next")
@@ -6269,16 +6458,23 @@ func showFailedLinksScreen(
 			promptParts = append(promptParts, "P=Prev")
 		}
 		promptParts = append(promptParts, "A=Retry All")
+		instantKeys = append(instantKeys, "A", "B")
 		if len(failedHosts) > 1 {
 			promptParts = append(promptParts, "H=Retry Host")
+			instantKeys = append(instantKeys, "H")
 		}
 		if len(sessionRecoveredURLs) > 0 {
 			promptParts = append(promptParts, "C=Copy Recovered")
+			instantKeys = append(instantKeys, "C")
+		}
+		if hasBanner {
+			instantKeys = append(instantKeys, "D")
 		}
 		promptParts = append(promptParts, "Esc=Back")
 
 		inp, ok := readTextWithEscAndAbort(
 			fmt.Sprintf("\n  %sSelect failed link(s) to retry [%s]: %s", AccentTeal, strings.Join(promptParts, ", "), Reset),
+			instantKeys,
 			func() bool { return isPageClosed(b, activeContainerPage) },
 		)
 		if !ok || isPageClosed(b, activeContainerPage) {
@@ -6291,8 +6487,13 @@ func showFailedLinksScreen(
 		if trimmed == "" || strings.EqualFold(trimmed, "B") || strings.EqualFold(trimmed, "ESC") {
 			break
 		}
+		if hasBanner && strings.EqualFold(trimmed, "D") {
+			statusBanners = nil
+			continue
+		}
 		if totalPages > 1 && (strings.EqualFold(trimmed, "N") || strings.EqualFold(trimmed, "NEXT")) {
 			if currentPage < totalPages {
+				statusBanners = nil
 				currentPage++
 			} else {
 				statusBanners = []string{fmt.Sprintf("%s! Already on the last page (Page %d of %d).%s", AccentAmber, currentPage, totalPages, Reset)}
@@ -6301,12 +6502,14 @@ func showFailedLinksScreen(
 		}
 		if totalPages > 1 && (strings.EqualFold(trimmed, "P") || strings.EqualFold(trimmed, "PREV")) {
 			if currentPage > 1 {
+				statusBanners = nil
 				currentPage--
 			} else {
 				statusBanners = []string{fmt.Sprintf("%s! Already on the first page (Page 1 of %d).%s", AccentAmber, totalPages, Reset)}
 			}
 			continue
 		}
+
 		if len(sessionRecoveredURLs) > 0 && strings.EqualFold(trimmed, "C") {
 			if copyTextToClipboard(strings.Join(sessionRecoveredURLs, "\n")) {
 				statusBanners = []string{
@@ -6366,6 +6569,8 @@ func showFailedLinksScreen(
 		if len(rowsToRetry) == 0 {
 			continue
 		}
+
+		statusBanners = nil
 
 		// Group selected failed rows by host in container order
 		type retryHostJob struct {
@@ -6875,7 +7080,8 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 
 		renderContainerInfoPanel(containerTitle, len(rows), len(hostsMap), "", 0, activeCNLBadge)
 
-		if len(lastActionBanners) > 0 {
+		hasBanner := len(lastActionBanners) > 0
+		if hasBanner {
 			var bLines []string
 			bannerBorder := AccentGreen
 			for _, bMsg := range lastActionBanners {
@@ -6886,7 +7092,7 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 					bannerBorder = AccentAmber
 				}
 			}
-			printPanel(bLines, "", bannerBorder, 0, 1)
+			printDismissiblePanel(bLines, "", bannerBorder, 0, 1)
 		}
 
 		cols := []tableCol{
@@ -6924,17 +7130,26 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 					AccentGreen, onlineH, Reset, TextMuted, Reset, AccentCoral, offlineH, Reset)
 			}
 
+			skipOfflineNow := cfg.GetBool("Behavior", "skip_offline_links", false)
+			targetTotalH := totalH
+			if skipOfflineNow && onlineH > 0 && succH >= onlineH && failH == 0 {
+				targetTotalH = onlineH
+			}
+
 			statusBadge := TextMuted + "Pending" + Reset
-			if succH >= totalH && totalH > 0 {
+			if succH >= targetTotalH && targetTotalH > 0 && failH == 0 {
 				statusBadge = fmt.Sprintf("%s✓ Decrypted (%d/%d)%s", Bold+AccentGreen, succH, totalH, Reset)
-				decryptedStatus[h] = [2]int{succH, totalH}
+				decryptedStatus[h] = [2]int{succH, targetTotalH}
 			} else if succH > 0 && failH > 0 {
 				statusBadge = fmt.Sprintf("%s◐ %d/%d%s %s(%d Failed)%s",
 					Bold+AccentAmber, succH, totalH, Reset, Bold+AccentCoral, failH, Reset)
+				decryptedStatus[h] = [2]int{succH, totalH}
 			} else if succH == 0 && failH > 0 {
 				statusBadge = fmt.Sprintf("%s✗ 0/%d (%d Failed)%s", Bold+AccentCoral, totalH, failH, Reset)
+				decryptedStatus[h] = [2]int{0, totalH}
 			} else if succH > 0 {
 				statusBadge = fmt.Sprintf("%s◐ Partial (%d/%d)%s", Bold+AccentAmber, succH, totalH, Reset)
+				decryptedStatus[h] = [2]int{succH, totalH}
 			}
 
 			hostStyle := TextMuted
@@ -7043,10 +7258,17 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 			"",
 		}})
 
-		printPanel(renderTable(cols, tblRows, false, UIWidth-4), "", BorderSubtle, 0, 1)
+		hostSelectionTitle := Bold + TextMain + "Host Selection" + Reset + TextMuted + " (Select a host or action)" + Reset
+		printPanel(renderTable(cols, tblRows, false, UIWidth-4), hostSelectionTitle, BorderSubtle, 0, 1)
 
 		validKeys := []string{"A", "L"}
-		promptParts := []string{fmt.Sprintf("1-%d", len(hostList)), "A", "L"}
+		var promptParts []string
+		if len(hostList) == 1 {
+			promptParts = append(promptParts, "1")
+		} else {
+			promptParts = append(promptParts, fmt.Sprintf("1-%d", len(hostList)))
+		}
+		promptParts = append(promptParts, "A", "L")
 		if totalFailed > 0 {
 			validKeys = append(validKeys, "R")
 			promptParts = append(promptParts, "R")
@@ -7058,6 +7280,9 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 		if lastBatchValidCount > 0 {
 			validKeys = append(validKeys, "C")
 			promptParts = append(promptParts, "C")
+		}
+		if hasBanner {
+			validKeys = append(validKeys, "D")
 		}
 		validKeys = append(validKeys, "N", "O", "S", "Q")
 		promptParts = append(promptParts, "N", "O", "S", "Q")
@@ -7076,7 +7301,10 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 			return "BROWSER_CLOSED"
 		}
 
-		if choice == "Q" {
+		if choice == "D" && hasBanner {
+			lastActionBanners = nil
+			continue
+		} else if choice == "Q" {
 			safeCloseBrowser(session)
 			return "QUIT_APP"
 		} else if choice == "N" {
@@ -7586,26 +7814,27 @@ func main() {
 	sessionHolder := &SessionHolder{
 		Phase: "LOAD_CONTAINER",
 	}
+	ActiveSession = sessionHolder
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		<-sigCh
-		safeCloseBrowser(sessionHolder)
-		cleanupOldExecutableArtifact()
-		fmt.Printf("\n  %sExited cleanly.%s\n", AccentAmber, Reset)
-		os.Exit(0)
+		exitCleanly()
 	}()
 	defer func() {
 		safeCloseBrowser(sessionHolder)
 		cleanupOldExecutableArtifact()
+		printGoodbyeMessage()
 	}()
 
 	initialCfg := validateAndLoadConfig()
 	loadUpdateCacheFromDisk(initialCfg)
 	startBackgroundUpdateCheckIfEnabled(initialCfg)
 
-	homeWarning := ""
+	homeBanner := ""
+	homeBannerBorder := AccentAmber
+	updateBannerDismissed := false
 
 	for {
 		cfg := validateAndLoadConfig()
@@ -7616,13 +7845,14 @@ func main() {
 
 		printAppHeader("App / Home", !isDebug(cfg), "Home")
 
-		if upInfo.Available {
+		showUpdateBanner := upInfo.Available && !updateBannerDismissed
+		if showUpdateBanner {
 			renderUpdateNotificationBanner(upInfo)
 		}
 
-		if homeWarning != "" {
-			printPanel([]string{"  " + homeWarning}, "", AccentAmber, 0, 1)
-			homeWarning = ""
+		hasHomeBanner := homeBanner != ""
+		if hasHomeBanner {
+			printDismissiblePanel([]string{"  " + homeBanner}, "", homeBannerBorder, 0, 1)
 		}
 
 		renderSettingsPreviewPanel(cfg)
@@ -7657,18 +7887,25 @@ func main() {
 				Bold + AccentCoral + "[Q]" + Reset + " Quit App"
 			homeLines = append(homeLines, quickCmdsLine)
 		}
-		printPanel(homeLines, "", BorderSubtle, 1, 2)
+		homePanelTitle := Bold + TextMain + "Quick Start & Commands" + Reset
+		printPanel(homeLines, homePanelTitle, BorderSubtle, 1, 2)
 
 		shownUpdateOnHome := upInfo.Available
 		shownVersionOnHome := upInfo.LatestVersion
 
 		promptCmds := "S / O / I / Q"
+		instantHomeKeys := []string{"S", "O", "I", "Q"}
 		if upInfo.Available {
 			promptCmds = "S / O / I / U / Q"
+			instantHomeKeys = append(instantHomeKeys, "U")
+		}
+		if showUpdateBanner || hasHomeBanner {
+			instantHomeKeys = append(instantHomeKeys, "D")
 		}
 
 		userInp, ok, needRefresh := readTextWithEscOrRefresh(
 			fmt.Sprintf("\n  %sContainer URL or Command [%s]: %s", AccentTeal, promptCmds, Reset),
+			instantHomeKeys,
 			func() bool {
 				latest := getUpdateInfo()
 				return (!shownUpdateOnHome && latest.Available) ||
@@ -7686,18 +7923,30 @@ func main() {
 		upInfo = getUpdateInfo()
 
 		cmd := strings.ToUpper(userInp)
-		if cmd == "Q" {
+		if cmd == "D" && (showUpdateBanner || hasHomeBanner) {
+			if showUpdateBanner {
+				updateBannerDismissed = true
+			}
+			homeBanner = ""
+			continue
+		} else if cmd == "Q" {
 			break
 		} else if cmd == "S" {
+			homeBanner = ""
 			interactiveSettingsMenu(cfg, "App")
 			continue
 		} else if cmd == "I" {
+			homeBanner = ""
 			showAboutLicenseScreen(sessionHolder)
 			continue
 		} else if cmd == "O" {
-			openFolderInExplorer(resolveSaveDir(cfg))
+			saveDir := resolveSaveDir(cfg)
+			openFolderInExplorer(saveDir)
+			homeBanner = fmt.Sprintf("%s✓ Opened folder in Explorer:%s %s%s%s", AccentGreen, Reset, AccentTeal, saveDir, Reset)
+			homeBannerBorder = AccentGreen
 			continue
 		} else if cmd == "U" && upInfo.Available {
+			homeBanner = ""
 			showDedicatedUpdateScreen(sessionHolder, "App")
 			continue
 		}
@@ -7708,17 +7957,21 @@ func main() {
 
 		parsedInp, err := url.Parse(userInp)
 		if err != nil || !strings.Contains(parsedInp.Host, ".") || len(parsedInp.Host) < 4 {
-			homeWarning = fmt.Sprintf("%s! '%s' is not a valid Container URL or command (%s).%s", AccentAmber, userInp, strings.ReplaceAll(promptCmds, " / ", ", "), Reset)
+			homeBanner = fmt.Sprintf("%s! '%s' is not a valid Container URL or command (%s).%s", AccentAmber, userInp, strings.ReplaceAll(promptCmds, " / ", ", "), Reset)
+			homeBannerBorder = AccentAmber
 			continue
 		}
 
+		homeBanner = ""
 		action := processSingleContainer(userInp, cfg, sessionHolder)
 		if action == "QUIT_APP" {
 			break
 		} else if action == "CANCELLED_TO_HOME" {
-			homeWarning = fmt.Sprintf("%s! Container loading cancelled by user ([Esc] / [X]).%s", AccentAmber, Reset)
+			homeBanner = fmt.Sprintf("%s! Container loading cancelled by user ([Esc] / [X]).%s", AccentAmber, Reset)
+			homeBannerBorder = AccentAmber
 		} else if action == "BROWSER_CLOSED" {
-			homeWarning = fmt.Sprintf("%s! Browser tab or window was closed. Returned to Home.%s", AccentAmber, Reset)
+			homeBanner = fmt.Sprintf("%s! Browser tab or window was closed. Returned to Home.%s", AccentAmber, Reset)
+			homeBannerBorder = AccentAmber
 		}
 	}
 }
