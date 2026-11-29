@@ -1,9 +1,9 @@
 <div align="center">
   <img src="assets/icon.png" alt="Filecrypt Decryptor Icon" width="110" />
-  <h1>Filecrypt Decryptor v2.0.0</h1>
-  <p>A high-performance, zero-overhead link decrypter and resolver for Filecrypt containers with a modern TrueColor TUI, ad/popup blocking, session persistence, selective link extraction, and multi-host batch decryption.</p>
+  <h1>Filecrypt Decryptor v2.1.0</h1>
+  <p>A high-performance, zero-overhead link decrypter and resolver for Filecrypt containers featuring native AES-128-CBC Instant Click'n'Load (CNL) decryption, a zero-flash in-memory resolver, ad/popup blocking, session persistence, selective link extraction, and SHA-256 verified auto-updates.</p>
   <p>
-    <a href="https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases/latest"><b>⬇ Download Standalone .EXE (v2.0.0)</b></a>
+    <a href="https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases/latest"><b>⬇ Download Standalone .EXE (v2.1.0)</b></a>
     &nbsp;•&nbsp;
     <a href="https://github.com/ArvindSaini978/Filecrypt-Decryptor/blob/master/filecrypt_decryptor.go"><b>View Source Code</b></a>
     &nbsp;•&nbsp;
@@ -25,28 +25,29 @@
 
 ---
 
-## ⚡ Highlights & Architecture (Go Native Engine)
+## ✨ Key Features
 
-- **🚀 Pure Standalone Native Binary (~11.5 MB):** Compiled to a single, self-contained native Windows executable (uncompressed, zero UPX packing) that launches in **0.02s** with zero temporary folder (`%TEMP%`) unpacking.
-- **🛡️ Zero External Runtime Dependencies:** Talks directly to your installed browser (Google Chrome, Microsoft Edge, Brave, or Chromium) via native Chrome DevTools Protocol (CDP) — no external Python runtime or Node.js drivers required.
-- **🎯 Selective Individual Link Decryption (`[L]`):** Browse all container links in a paginated view (25 links/page) and extract specific files or ranges (e.g., `1`, `1, 3, 5`, `2-6`, or `A`) with episode-aware filename display (`S01E04`, `Part.2`) and session-level link caching.
-- **💾 Flexible Output Modes (`.txt` File & Clipboard):** Save decrypted links as clean `.txt` files per host, or disable disk saving (`Save URLs to .txt File: NO`) for a pure console + clipboard workflow.
-- **🔄 Connection-Pooled In-Memory Resolver:** Reuses open sockets for in-memory `/Link/` ➔ `/Go/` redirect extraction, achieving ~30–50ms decryption speeds per link.
-- **⏹️ Instant Operation Cancellation (`[Esc]` / `[X]`):** Abort container loading, Captcha waiting, or link decryption at any time and return immediately without restarting the app.
-- **📁 Clean `%APPDATA%` Storage:** Stores `config.ini` and `browser_profile` cleanly inside `%APPDATA%\FilecryptDecryptor` so running the `.exe` from your Desktop or Downloads never litters profile folders next to the binary.
-
-> *Note: The original Python implementation is archived in the [`legacy-python`](https://github.com/ArvindSaini978/Filecrypt-Decryptor/tree/legacy-python) branch.*
+- **⚡ Native AES-128-CBC Instant Click'n'Load (`⚡ CNL`):** Automatically extracts and decrypts Click'n'Load payloads locally in memory in **0.00s** (with zero button clicks or network hops), including smart host-domain matching and full support for **CNL-only containers** that have no table download buttons.
+- **🔄 Zero-Flash In-Memory Resolver & Live Step 2/2 Progress:** When manual resolution is used, follows Filecrypt `/Link/` ➔ `/Go/` redirects directly in memory with **zero screen flashing**, live per-link spinner + progress bar, 10-link auto-pagination, and a balanced 8s/12s single-tab dark fallback for client-side hash hosts like `mega.nz`.
+- **📋 Dedicated Extracted Links Viewer (`[V]`):** Inspect all cumulative decrypted URLs across hosts in a clean, paginated view (10 links/page) with **`[F]` Filter / View by Host**, **`[C]` Copy All / Shown Host URLs**, and **`[H]` Copy URLs by Host** without overflowing the console window.
+- **🛠️ Dedicated Failed Links & Retry Manager (`[R]`):** Immediately detects dropped Wi-Fi/internet connections (`✗ Network Error`) without waiting for 20s timeouts, tracks `✗ Timeout (20s)` and `✗ Button Harvest` failures separately from valid links, and lets you retry all (`[A]`), specific numbers/ranges (`1, 3, 2-4`), or by host (`[H]`) while silently updating saved `.txt` files in exact episode order.
+- **🎯 Selective Individual Link Decryption (`[L]`):** Browse all container links in a paginated table (25 links/page) and extract specific files or ranges (e.g., `1`, `1, 3, 5`, `2-6`, or `A`) with episode-aware filename truncation (`S01E04`, `Part.2`) and session-level link caching.
+- **📦 SHA-256 Verified In-App Auto-Updater (`[U]`):** Checks GitHub Releases in the background on startup (with persistent `update_cache.json` caching), downloads the architecture-matched binary with a live progress bar, verifies its SHA-256 hash against the official `SHA256SUMS.txt`, and performs an atomic `.exe` hot-swap and restart.
+- **🛡️ Multi-Layer Ad & Popup Blocker:** Automatically strips Filecrypt/CutCaptcha ad overlays, shadow-DOM click-jackers, and hijacked popup tabs at the protocol layer.
+- **🔑 Captcha Session Persistence (`KEEP ALIVE`):** Keeps the browser session alive across multiple containers (`[N]`) so solved Captchas (`PHPSESSID`) stay remembered while the browser remains open.
+- **⚙️ Structured Settings, Browser Detection & Self-Healing Config (`[S]`):** Categorized settings (`General`, `Behavior`, `Output`, `Session`) with real-time installed browser detection (`● Available` / `○ Unavailable` with automatic fallback), per-setting `[R] Reset to Default`, and silent `config.ini` auto-migration across app versions.
+- **⌨️ Instant Single-Key Navigation & Banner Dismissal (`[D]`):** Trigger quick commands across Home, `[L]`, `[R]`, `[V]`, and Settings with a single keypress (with clipboard paste protection), dismiss all visible status/update banners at once via `[D]`, or cancel active operations anytime via `[Esc]` / `[X]`.
 
 ---
 
-## ✨ Key Features
+## ⚡ Go Native Engine Architecture
 
-- **⚡ Zero-Flash In-Memory Link Resolver:** Follows Filecrypt `/Link/` ➔ `/Go/` redirect chains directly in memory with **zero screen flashing**, with an automatic single-tab dark fallback for client-side hash hosts like `mega.nz`.
-- **🛡️ Multi-Layer Ad & Popup Blocker:** Automatically strips Filecrypt/CutCaptcha ad overlays, shadow-DOM click-jackers, and hijacked popup tabs at the protocol layer.
-- **🔑 Captcha Session Persistence (`KEEP ALIVE`):** Keeps the browser session alive across multiple containers (`[N]`) so solved Captchas (`PHPSESSID`) stay remembered while the browser remains open.
-- **📊 Smart Host Selection & Availability Detection:** Groups container links by host provider (`mega.nz`, `pixeldrain.com`, `1fichier.com`, etc.), detects online/offline status, heals false-offline status glitches, and tracks `Partial (x/y)` vs `Decrypted (y/y)` progress.
-- **📋 Persistent Link Viewer & Quick Copy:** Displays extracted links right inside the terminal after decryption with one-key `[C]` clipboard copy and optional automatic clipboard copying.
-- **⚙️ Interactive Settings & Self-Healing Config:** Customize your browser, resolve mode, `.txt` file saving, auto-copy, session persistence, and output folder directly inside the app with an automatic `config.ini` validator.
+- **🚀 Pure Standalone Native Binary (~11.8 MB):** Compiled to a single, self-contained Windows executable (`x64`, `x86`, and `arm64`) with zero UPX packing that launches in **0.02s** with no `%TEMP%` unpacking delay.
+- **🔌 Zero External Runtime Dependencies:** Communicates directly with your installed browser (Google Chrome, Microsoft Edge, Brave, or Chromium) over native Chrome DevTools Protocol (CDP) — no Python runtime or Node.js drivers required.
+- **💾 Flexible `.txt` & Clipboard Output Modes:** Save decrypted URLs as `<Container_Title>_<Host>.txt` files per host, or disable disk saving (`Save URLs to .txt File: NO`) for a pure console + clipboard workflow.
+- **📁 Clean `%APPDATA%` Isolation:** Stores `config.ini`, `update_cache.json`, and `browser_profile` inside `%APPDATA%\FilecryptDecryptor` so running the `.exe` from your Desktop or Downloads never litters profile folders next to the binary.
+
+> *Note: The original Python implementation is archived in the [`legacy-python`](https://github.com/ArvindSaini978/Filecrypt-Decryptor/tree/legacy-python) branch.*
 
 ---
 
@@ -56,7 +57,7 @@
 1. Go to the [**Releases Page**](https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases/latest) and download **`FilecryptDecryptor-x64.exe`** (or `-arm64.exe` / `-x86.exe` for your system).
 2. Double-click the `.exe` to launch the app.
 3. Paste any Filecrypt Container URL and press **Enter**!
-> **Note:** Works out-of-the-box with **Google Chrome**, **Microsoft Edge**, **Brave Browser**, or **Chromium** installed on your PC. Press **`[S]` (Settings)** inside the app to switch browsers anytime.
+> **Note:** Automatically detects installed **Google Chrome**, **Microsoft Edge**, **Brave Browser**, or **Chromium** on your PC. Press **`[S]` (Settings)** inside the app to switch browsers anytime.
 
 ### Option 2: Run from Source Code
 ```powershell
@@ -72,14 +73,19 @@ go run filecrypt_decryptor.go
 | Key | Action | Description |
 | :---: | :--- | :--- |
 | **`[1-9]`** | **Decrypt Selected Host** | Extracts download links for a specific host provider |
-| **`[A]`** | **Decrypt All Hosts** | Batch-extracts links across every available host in the container |
-| **`[L]`** | **Select Specific Links** | Browse all files (paginated) and decrypt specific links or ranges (e.g., `1, 3, 4-6`) |
-| **`[C]`** | **Copy Shown URLs** | Copies the most recently decrypted URLs directly to Windows Clipboard |
-| **`[N]`** | **New Container URL** | Loads another Filecrypt container while keeping your solved Captcha session alive |
+| **`[A]`** | **Decrypt / Retry All** | Batch-extracts all hosts/links (`Host Selection` / `[L]`) or retries all failed links (`[R]`) |
+| **`[L]`** | **Select Specific Links** | Browse all files (25/page) and decrypt specific links or ranges (e.g., `1, 3, 4-6`) |
+| **`[V]`** | **View Extracted Links** | View all cumulative decrypted URLs (10/page) with `[F]` host filter & `[H]` copy by host |
+| **`[R]`** | **View / Retry Failed Links** | Inspect and retry failed or offline links individually (`1, 3`), by host (`[H]`), or all (`[A]`) |
+| **`[C]`** | **Copy Extracted URLs** | Copies decrypted or recovered URLs directly to Windows Clipboard |
+| **`[N]`** | **New Container / Next Page** | Loads a new container URL on `Host Selection`, or flips to Next Page on `[L]` / `[V]` / `[R]` |
+| **`[P]`** | **Previous Page** | Flips to Previous Page in paginated views (`[L]`, `[V]`, `[R]`) |
 | **`[O]`** | **Open Output Folder** | Opens `./decrypted_links` in Windows Explorer to view saved `.txt` files |
-| **`[S]`** | **Application Settings** | Customize Browser, Resolve Mode, Save to `.txt`, Auto-Copy, Session Mode, and Debug Logs |
-| **`[I]`** | **About & License** | View author info, GitHub repository link, and GPL-3.0 license details |
-| **`[Esc]` / `[X]`** | **Cancel Operation** | Cancels container loading, Captcha waiting, or active decryption at any time |
+| **`[S]`** | **Application Settings** | Customize Browser, Instant CNL, Resolve Mode, Updates, Save/Copy, and Debug Logs |
+| **`[I]`** | **About & License** | View author info, repository link, GPL-3.0 license details, and manual update check (`[C]`) |
+| **`[U]`** | **Update Application** | Opens the dedicated Update Page to auto-download, verify SHA-256, and install updates |
+| **`[D]`** | **Dismiss Banner** | Clears all currently visible status, warning, or update notification banners on screen |
+| **`[Esc]` / `[X]`** | **Cancel / Back** | Cancels container loading, Captcha waiting, or active decryption, or returns from submenus |
 | **`[Q]`** | **Quit Application** | Cleanly closes the browser session and exits |
 
 ---
