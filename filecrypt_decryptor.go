@@ -21,9 +21,13 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -273,8 +277,9 @@ type UpdateInfo struct {
 }
 
 var (
-	updateMu         sync.RWMutex
-	cachedUpdateInfo UpdateInfo
+	updateMu           sync.RWMutex
+	cachedUpdateInfo   UpdateInfo
+	updateCheckRunning bool
 )
 
 func getExpectedReleaseAssetName() string {
@@ -412,8 +417,6 @@ func checkGitHubForUpdates(timeout time.Duration) UpdateInfo {
 	setUpdateInfo(info)
 	return info
 }
-
-var updateCheckRunning bool
 
 func getUpdateCachePath() string {
 	return filepath.Join(AppDataDir, "update_cache.json")
@@ -1578,7 +1581,7 @@ func renderUpdateNotificationBanner(upInfo UpdateInfo) {
 		Bold + AccentGreen + upInfo.LatestVersion + Reset + " " +
 		TextMuted + "(Current: " + AppVersion + ")" + Reset
 	rightMsg := TextMuted + "Press " + Reset + Bold + AccentTeal + "[U]" + Reset +
-		TextMain + " for Update Details" + Reset
+		TextMain + " for Update Details & Auto-Install" + Reset
 
 	spaceBetween := innerContentWidth - visibleWidth(leftMsg) - visibleWidth(rightMsg)
 	var line string
@@ -1593,16 +1596,16 @@ func renderUpdateNotificationBanner(upInfo UpdateInfo) {
 
 func renderSettingsPreviewPanel(cfg *AppConfig) {
 	bName := strings.ToUpper(cfg.Get("General", "browser", "chrome"))
-	dbgOn := cfg.GetBool("General", "debug_mode", false)
+	cnlOn := cfg.GetBool("Behavior", "instant_cnl", true)
 	invis := cfg.Get("Behavior", "resolve_mode", "invisible") == "invisible"
 	saveFileOn := cfg.GetBool("Output", "save_to_file", true)
 	clipOn := cfg.GetBool("Output", "copy_to_clipboard", false)
 	keepOn := cfg.GetBool("Session", "keep_session_across_containers", true)
 	skipOn := cfg.GetBool("Behavior", "skip_offline_links", false)
 
-	dbgStr := TextMuted + "OFF" + Reset
-	if dbgOn {
-		dbgStr = Bold + AccentAmber + "ON" + Reset
+	cnlStr := TextMuted + "OFF" + Reset
+	if cnlOn {
+		cnlStr = Bold + AccentGreen + "ON" + Reset
 	}
 	resStr := Bold + AccentLavender + "SINGLE TAB" + Reset
 	if invis {
@@ -1630,11 +1633,11 @@ func renderSettingsPreviewPanel(cfg *AppConfig) {
 	colW := innerContentWidth / 3
 
 	row1Col1 := padRight(TextMuted+"Browser      :"+Reset+" "+Bold+AccentLavender+bName+Reset, colW)
-	row1Col2 := padRight(TextMuted+"Resolver   :"+Reset+" "+resStr, colW)
+	row1Col2 := padRight(TextMuted+"Resolver    :"+Reset+" "+resStr, colW)
 	row1Col3 := padRight(TextMuted+"Session Mode :"+Reset+" "+sessStr, innerContentWidth-(colW*2))
 
 	row2Col1 := padRight(TextMuted+"Save / Copy  :"+Reset+" "+outModeStr, colW)
-	row2Col2 := padRight(TextMuted+"Debug Logs :"+Reset+" "+dbgStr, colW)
+	row2Col2 := padRight(TextMuted+"Instant CNL :"+Reset+" "+cnlStr, colW)
 	row2Col3 := padRight(TextMuted+"Skip Offline :"+Reset+" "+skipStr, innerContentWidth-(colW*2))
 
 	title := TextMuted + "Current Settings Preview (Press " + Bold + AccentMauve + "S" + Reset + TextMuted + " to Customize)" + Reset
@@ -1644,18 +1647,25 @@ func renderSettingsPreviewPanel(cfg *AppConfig) {
 	}, title, BorderSubtle, 0, 2)
 }
 
-func renderContainerInfoPanel(containerTitle string, totalLinks int, totalHosts int, hostName string, hostLinks int) {
+func renderContainerInfoPanel(containerTitle string, totalLinks int, totalHosts int, hostName string, hostLinks int, showCNLBadge bool) {
 	innerContentWidth := UIWidth - 6
+
+	cnlSegment := ""
+	if showCNLBadge {
+		cnlSegment = fmt.Sprintf("  %s│%s  %s⚡ Instant CNL%s", BorderSubtle, Reset, Bold+AccentAmber, Reset)
+	}
 
 	var rightText string
 	if hostName != "" {
-		rightText = fmt.Sprintf("  %s│%s  %sHost:%s %s%s%s %s(%d links)%s",
+		rightText = fmt.Sprintf("%s  %s│%s  %sHost:%s %s%s%s %s(%d links)%s",
+			cnlSegment,
 			BorderSubtle, Reset,
 			TextMuted, Reset,
 			Bold+AccentTeal, hostName, Reset,
 			TextMuted, hostLinks, Reset)
 	} else {
-		rightText = fmt.Sprintf("  %s│%s  %sFound:%s %s%d%s %slinks across%s %s%d%s %shosts%s",
+		rightText = fmt.Sprintf("%s  %s│%s  %sFound:%s %s%d%s %slinks across%s %s%d%s %shosts%s",
+			cnlSegment,
 			BorderSubtle, Reset,
 			TextMuted, Reset,
 			Bold+AccentTeal, totalLinks, Reset,
@@ -1749,17 +1759,29 @@ var SettingsMetadata = map[string]SettingMeta{
 	"4": {
 		ID:      "4",
 		Section: "Behavior",
+		Key:     "instant_cnl",
+		Title:   "Instant CNL Decryption",
+		Info:    "Instantly decrypts Click'n'Load (CNL) payloads locally in memory using native AES-128-CBC.",
+		Warning: "Keep ON for instant decryption when a container has CNL. Turn OFF to force manual link-by-link resolution.",
+		Options: []SettingOption{
+			{"true", "ON", "Instantly decrypt matched Click'n'Load payloads (Recommended)"},
+			{"false", "OFF", "Ignore CNL payloads and resolve every link manually one by one"},
+		},
+	},
+	"5": {
+		ID:      "5",
+		Section: "Behavior",
 		Key:     "resolve_mode",
 		Title:   "Link Resolution Method",
-		Info:    "Controls how Filecrypt '/Link/' -> '/Go/' redirects are followed to get final URLs.",
+		Info:    "Controls how Filecrypt '/Link/' -> '/Go/' redirects are followed when manual resolution is used.",
 		Warning: "'Invisible' resolves in memory with ZERO screen flashing. 'Single Tab' uses one background tab.",
 		Options: []SettingOption{
 			{"invisible", "INVISIBLE", "Zero-Flash In-Memory Resolver (Recommended - Fastest & Easy on Eyes)"},
 			{"single_tab", "SINGLE TAB", "Uses One Persistent Dark Background Tab (Fallback if Invisible is blocked)"},
 		},
 	},
-	"5": {
-		ID:      "5",
+	"6": {
+		ID:      "6",
 		Section: "Behavior",
 		Key:     "skip_offline_links",
 		Title:   "Skip Offline / Dead Links",
@@ -1770,8 +1792,8 @@ var SettingsMetadata = map[string]SettingMeta{
 			{"true", "YES", "Automatically Skip Links Marked Offline (Red Status Icon)"},
 		},
 	},
-	"6": {
-		ID:      "6",
+	"7": {
+		ID:      "7",
 		Section: "Output",
 		Key:     "save_to_file",
 		Title:   "Save Decrypted URLs to .txt File",
@@ -1782,8 +1804,8 @@ var SettingsMetadata = map[string]SettingMeta{
 			{"false", "NO", "Do NOT save files to disk (Show in console & use [C] / Auto-Copy only)"},
 		},
 	},
-	"7": {
-		ID:      "7",
+	"8": {
+		ID:      "8",
 		Section: "Output",
 		Key:     "copy_to_clipboard",
 		Title:   "Auto-Copy Decrypted URLs to Clipboard",
@@ -1794,8 +1816,8 @@ var SettingsMetadata = map[string]SettingMeta{
 			{"true", "YES", "Copy decrypted URLs to Windows Clipboard automatically"},
 		},
 	},
-	"8": {
-		ID:      "8",
+	"9": {
+		ID:      "9",
 		Section: "Output",
 		Key:     "include_container_title_in_filename",
 		Title:   "Include Container Title in Saved Filename",
@@ -1806,8 +1828,8 @@ var SettingsMetadata = map[string]SettingMeta{
 			{"false", "NO", "Save as 'decrypted_<Host>.txt' (Warning: Overwrites previous file for same host!)"},
 		},
 	},
-	"10": {
-		ID:      "10",
+	"11": {
+		ID:      "11",
 		Section: "Session",
 		Key:     "keep_session_across_containers",
 		Title:   "Session Persistence Across Containers ('N')",
@@ -1829,6 +1851,7 @@ var DefaultConfigMap = map[string]map[string]string{
 		"check_for_updates": "true",
 	},
 	"Behavior": {
+		"instant_cnl":        "true",
 		"resolve_mode":       "invisible",
 		"skip_offline_links": "false",
 	},
@@ -1930,27 +1953,30 @@ debug_mode = %s
 check_for_updates = %s
 
 [Behavior]
-# [4] Link Resolution Method — Allowed: invisible, single_tab  (Recommended: invisible for ZERO tab flashing!)
+# [4] Instant CNL Decryption — Allowed: true, false  (Recommended: true for instant Click'n'Load decryption!)
+instant_cnl = %s
+
+# [5] Link Resolution Method — Allowed: invisible, single_tab  (Recommended: invisible for ZERO tab flashing!)
 resolve_mode = %s
 
-# [5] Skip Offline / Dead Links — Allowed: true, false  (Recommended: false in case Filecrypt falsely reports a link offline)
+# [6] Skip Offline / Dead Links — Allowed: true, false  (Recommended: false in case Filecrypt falsely reports a link offline)
 skip_offline_links = %s
 
 [Output]
-# [6] Save URLs to .txt File — Allowed: true, false  (Set to false if you only want to copy/paste links without saving .txt files to disk)
+# [7] Save URLs to .txt File — Allowed: true, false  (Set to false if you only want to copy/paste links without saving .txt files to disk)
 save_to_file = %s
 
-# [7] Auto-Copy URLs to Clipboard — Allowed: true, false  (Recommended: false so your clipboard isn't overwritten unexpectedly)
+# [8] Auto-Copy URLs to Clipboard — Allowed: true, false  (Recommended: false so your clipboard isn't overwritten unexpectedly)
 copy_to_clipboard = %s
 
-# [8] Include Container Title in File — Allowed: true, false  (Recommended: true! If false, 'decrypted_mega_nz.txt' gets overwritten by new containers!)
+# [9] Include Container Title in File — Allowed: true, false  (Recommended: true! If false, 'decrypted_mega_nz.txt' gets overwritten by new containers!)
 include_container_title_in_filename = %s
 
-# [9] Change Save Directory — Folder where decrypted .txt files are saved (relative to the .exe folder, or an absolute path)
+# [10] Change Save Directory — Folder where decrypted .txt files are saved (relative to the .exe folder, or an absolute path)
 save_directory = %s
 
 [Session]
-# [10] Session Mode on New Container — Allowed: true, false  (Recommended: true - Keeps browser open when pressing 'N' so solved Captchas are remembered!)
+# [11] Session Mode on New Container — Allowed: true, false  (Recommended: true - Keeps browser open when pressing 'N' so solved Captchas are remembered!)
 # Note: Closing the browser window always ends Filecrypt's temporary PHPSESSID session cookie.
 keep_session_across_containers = %s
 `,
@@ -1961,6 +1987,7 @@ keep_session_across_containers = %s
 		cfg.Get("General", "browser", getFirstInstalledBrowser()),
 		cfg.Get("General", "debug_mode", "false"),
 		cfg.Get("General", "check_for_updates", "true"),
+		cfg.Get("Behavior", "instant_cnl", "true"),
 		cfg.Get("Behavior", "resolve_mode", "invisible"),
 		cfg.Get("Behavior", "skip_offline_links", "false"),
 		cfg.Get("Output", "save_to_file", "true"),
@@ -2043,9 +2070,13 @@ func validateAndLoadConfig() *AppConfig {
 				}
 			}
 
-			// Silently backfill newly added check_for_updates key when upgrading from older v2.0.0 configs
+			// Silently backfill newly added v2.1.0 keys when upgrading from older v2.0.0 configs
 			if cfg.HasSection("General") && !cfg.HasOption("General", "check_for_updates") {
 				cfg.Set("General", "check_for_updates", DefaultConfigMap["General"]["check_for_updates"])
+				needsCleanRewrite = true
+			}
+			if cfg.HasSection("Behavior") && !cfg.HasOption("Behavior", "instant_cnl") {
+				cfg.Set("Behavior", "instant_cnl", DefaultConfigMap["Behavior"]["instant_cnl"])
 				needsCleanRewrite = true
 			}
 
@@ -3012,7 +3043,22 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 			SectionTitle: TextMuted + "Behavior" + Reset,
 		})
 
-		// [4] Link Resolution Method
+		// [4] Instant CNL Decryption
+		cnlOn := cfg.GetBool("Behavior", "instant_cnl", true)
+		cnlVal := Bold + AccentAmber + "OFF" + Reset
+		cnlNote := AccentAmber + "Manual link-by-link resolution only" + Reset
+		if cnlOn {
+			cnlVal = Bold + AccentGreen + "ON" + Reset
+			cnlNote = TextMuted + "Instant Click'n'Load Decryption (Recommended)" + Reset
+		}
+		rows = append(rows, tableRow{Cells: []string{
+			Bold + AccentTeal + "[4]" + Reset,
+			TextMain + "Instant CNL Decryption" + Reset,
+			cnlVal,
+			cnlNote,
+		}})
+
+		// [5] Link Resolution Method
 		invis := cfg.Get("Behavior", "resolve_mode", "invisible") == "invisible"
 		resVal := Bold + AccentLavender + "SINGLE TAB" + Reset
 		resNote := TextMuted + "One Dark Background Tab" + Reset
@@ -3021,13 +3067,13 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 			resNote = TextMuted + "Zero-Flash In-Memory (Recommended)" + Reset
 		}
 		rows = append(rows, tableRow{Cells: []string{
-			Bold + AccentTeal + "[4]" + Reset,
+			Bold + AccentTeal + "[5]" + Reset,
 			TextMain + "Link Resolution Method" + Reset,
 			resVal,
 			resNote,
 		}})
 
-		// [5] Skip Offline / Dead Links
+		// [6] Skip Offline / Dead Links
 		skipOn := cfg.GetBool("Behavior", "skip_offline_links", false)
 		skipVal := Bold + TextMain + "NO" + Reset
 		skipNote := TextMuted + "Decrypts all links (Recommended)" + Reset
@@ -3036,7 +3082,7 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 			skipNote = AccentAmber + "Skips links marked Red" + Reset
 		}
 		rows = append(rows, tableRow{Cells: []string{
-			Bold + AccentTeal + "[5]" + Reset,
+			Bold + AccentTeal + "[6]" + Reset,
 			TextMain + "Skip Offline / Dead Links" + Reset,
 			skipVal,
 			skipNote,
@@ -3048,7 +3094,7 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 			SectionTitle: TextMuted + "Output" + Reset,
 		})
 
-		// [6] Save URLs to .txt File
+		// [7] Save URLs to .txt File
 		saveFileOn := cfg.GetBool("Output", "save_to_file", true)
 		saveFileVal := Bold + AccentAmber + "NO" + Reset
 		saveFileNote := AccentAmber + "Console & Clipboard only (No .txt)" + Reset
@@ -3057,13 +3103,13 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 			saveFileNote = TextMuted + "Save .txt files to disk (Recommended)" + Reset
 		}
 		rows = append(rows, tableRow{Cells: []string{
-			Bold + AccentTeal + "[6]" + Reset,
+			Bold + AccentTeal + "[7]" + Reset,
 			TextMain + "Save URLs to .txt File" + Reset,
 			saveFileVal,
 			saveFileNote,
 		}})
 
-		// [7] Auto-Copy URLs to Clipboard
+		// [8] Auto-Copy URLs to Clipboard
 		clipOn := cfg.GetBool("Output", "copy_to_clipboard", false)
 		clipVal := Bold + TextMain + "NO" + Reset
 		clipNote := TextMuted + "Manual copy via [C] (Recommended)" + Reset
@@ -3072,13 +3118,13 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 			clipNote = AccentAmber + "Auto-copies & overwrites Clipboard" + Reset
 		}
 		rows = append(rows, tableRow{Cells: []string{
-			Bold + AccentTeal + "[7]" + Reset,
+			Bold + AccentTeal + "[8]" + Reset,
 			TextMain + "Auto-Copy URLs to Clipboard" + Reset,
 			clipVal,
 			clipNote,
 		}})
 
-		// [8] Include Container Title in File
+		// [9] Include Container Title in File
 		titleOn := cfg.GetBool("Output", "include_container_title_in_filename", true)
 		titleVal := Bold + AccentCoral + "NO" + Reset
 		titleNote := AccentCoral + "Warning: Overwrites previous host file!" + Reset
@@ -3087,16 +3133,16 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 			titleNote = TextMuted + "'<Title>_<Host>.txt' (Recommended)" + Reset
 		}
 		rows = append(rows, tableRow{Cells: []string{
-			Bold + AccentTeal + "[8]" + Reset,
+			Bold + AccentTeal + "[9]" + Reset,
 			TextMain + "Include Container Title in File" + Reset,
 			titleVal,
 			titleNote,
 		}})
 
-		// [9] Change Save Directory
+		// [10] Change Save Directory
 		saveDir := cfg.Get("Output", "save_directory", "./decrypted_links")
 		rows = append(rows, tableRow{Cells: []string{
-			Bold + AccentTeal + "[9]" + Reset,
+			Bold + AccentTeal + "[10]" + Reset,
 			TextMain + "Change Save Directory" + Reset,
 			AccentTeal + saveDir + Reset,
 			TextMuted + "Output folder for .txt files" + Reset,
@@ -3108,7 +3154,7 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 			SectionTitle: TextMuted + "Session" + Reset,
 		})
 
-		// [10] Session Mode on New Container
+		// [11] Session Mode on New Container
 		keepOn := cfg.GetBool("Session", "keep_session_across_containers", true)
 		keepVal := Bold + AccentAmber + "RESET EACH" + Reset
 		keepNote := AccentAmber + "Forces new Captcha on every URL" + Reset
@@ -3117,16 +3163,16 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 			keepNote = TextMuted + "Remembers solved Captchas while open" + Reset
 		}
 		rows = append(rows, tableRow{Cells: []string{
-			Bold + AccentTeal + "[10]" + Reset,
+			Bold + AccentTeal + "[11]" + Reset,
 			TextMain + "Session Mode on New Container" + Reset,
 			keepVal,
 			keepNote,
 		}})
 
-		totalSettings := 10
+		totalSettings := 11
 
-		// Render any registered settings in slots [11]..[19]
-		for slot := 11; slot <= MaxSettingsSlots; slot++ {
+		// Render any registered settings in slots [12]..[19]
+		for slot := 12; slot <= MaxSettingsSlots; slot++ {
 			id := strconv.Itoa(slot)
 			meta, exists := SettingsMetadata[id]
 			if !exists {
@@ -3194,7 +3240,7 @@ func interactiveSettingsMenu(cfg *AppConfig, parentPath string) {
 			if msg != "" {
 				statusBanner = msg
 			}
-		} else if key == "9" {
+		} else if key == "10" {
 			printAppHeader(fmt.Sprintf("%s / Save Directory", settingsPath), true, "")
 			absSaveDir := resolveSaveDir(cfg)
 			defaultSaveDir := DefaultConfigMap["Output"]["save_directory"]
@@ -3318,6 +3364,18 @@ const AntiAdInitScript = `
 })();
 `
 
+type CNLPayload struct {
+	KeyHex     string `json:"key_hex"`
+	CryptedB64 string `json:"crypted_b64"`
+}
+
+type TextOnlyRow struct {
+	Filename string `json:"filename"`
+	Host     string `json:"host"`
+	Size     string `json:"size"`
+	IsOnline bool   `json:"is_online"`
+}
+
 type RowInfo struct {
 	Index            int    `json:"index"`
 	RowID            string `json:"rowid"`
@@ -3330,8 +3388,10 @@ type RowInfo struct {
 }
 
 type ContainerInfo struct {
-	Title string    `json:"title"`
-	Rows  []RowInfo `json:"rows"`
+	Title        string        `json:"title"`
+	Rows         []RowInfo     `json:"rows"`
+	TextOnlyRows []TextOnlyRow `json:"text_only_rows"`
+	CNLPayloads  []CNLPayload  `json:"cnl_payloads"`
 }
 
 type SessionHolder struct {
@@ -3724,6 +3784,405 @@ func ensureBrowserSession(session *SessionHolder, cfg *AppConfig) (*rod.Browser,
 }
 
 // ==============================================================================
+// NATIVE GO AES-128-CBC CLICK'N'LOAD (CNL) DECRYPTION & MATCHING ENGINE
+// ==============================================================================
+
+func decryptCNLPayloadNative(keyHex, cryptedB64 string) ([]string, error) {
+	keyHex = strings.TrimSpace(keyHex)
+	cryptedB64 = strings.TrimSpace(cryptedB64)
+	if len(keyHex) != 32 || cryptedB64 == "" {
+		return nil, errors.New("invalid CNL key or ciphertext")
+	}
+
+	keyBytes, err := hex.DecodeString(keyHex)
+	if err != nil || len(keyBytes) != 16 {
+		return nil, fmt.Errorf("invalid 32-char hex CNL key: %w", err)
+	}
+
+	// Clean any whitespace inside base64 payload
+	cleanB64 := strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, cryptedB64)
+
+	cipherBytes, err := base64.StdEncoding.DecodeString(cleanB64)
+	if err != nil {
+		// Try RawStdEncoding if unpadded
+		cipherBytes, err = base64.RawStdEncoding.DecodeString(cleanB64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid base64 CNL payload: %w", err)
+		}
+	}
+
+	if len(cipherBytes) == 0 || len(cipherBytes)%aes.BlockSize != 0 {
+		return nil, fmt.Errorf("CNL ciphertext length (%d) is not a multiple of AES block size", len(cipherBytes))
+	}
+
+	block, err := aes.NewCipher(keyBytes)
+	if err != nil {
+		return nil, err
+	}
+
+	plainBytes := make([]byte, len(cipherBytes))
+	// Standard JDownloader / Filecrypt CNL2 uses keyBytes as both the AES-128 key and the 16-byte IV
+	mode := cipher.NewCBCDecrypter(block, keyBytes)
+	mode.CryptBlocks(plainBytes, cipherBytes)
+
+	// Strip PKCS#7 padding or trailing null/control bytes
+	plainBytes = bytes.TrimRightFunc(plainBytes, func(r rune) bool {
+		return r == 0 || (r < 0x20 && r != '\n' && r != '\r' && r != '\t')
+	})
+
+	rawText := string(plainBytes)
+	var urls []string
+	for _, line := range strings.Split(rawText, "\n") {
+		u := strings.TrimSpace(line)
+		// Strip any leading/trailing control characters that might remain on the last line
+		u = strings.TrimFunc(u, func(r rune) bool {
+			return r < 0x20
+		})
+		if strings.HasPrefix(strings.ToLower(u), "http://") || strings.HasPrefix(strings.ToLower(u), "https://") {
+			urls = append(urls, u)
+		}
+	}
+
+	if len(urls) == 0 {
+		return nil, errors.New("no valid http/https URLs found after CNL AES decryption")
+	}
+	return urls, nil
+}
+
+// normalizeHostDomain canonicalizes common filehost domain aliases and strips www. / subdomains
+// so CNL URL domains match Filecrypt's table host labels reliably.
+func normalizeHostDomain(rawHost string) string {
+	h := strings.ToLower(strings.TrimSpace(rawHost))
+	if idx := strings.Index(h, ":"); idx != -1 {
+		h = h[:idx]
+	}
+	h = strings.TrimPrefix(h, "www.")
+
+	// Well-known filehost shortener / alias domains used on Filecrypt
+	switch {
+	case h == "rg.to" || strings.HasSuffix(h, ".rg.to") || strings.HasSuffix(h, ".rapidgator.net") || strings.HasSuffix(h, ".rapidgator.asia"):
+		return "rapidgator.net"
+	case h == "ddl.to" || strings.HasSuffix(h, ".ddl.to") || h == "ddownload.com" || strings.HasSuffix(h, ".ddownload.com"):
+		return "ddownload.com"
+	case h == "mega.co.nz" || strings.HasSuffix(h, ".mega.co.nz") || h == "mega.nz" || strings.HasSuffix(h, ".mega.nz"):
+		return "mega.nz"
+	case strings.HasSuffix(h, ".1fichier.com") || h == "1fichier.com":
+		return "1fichier.com"
+	case strings.HasSuffix(h, ".pixeldrain.com") || h == "pixeldrain.com" || h == "pixeldrain.net":
+		return "pixeldrain.com"
+	case strings.HasSuffix(h, ".katfile.com") || h == "katfile.com":
+		return "katfile.com"
+	case strings.HasSuffix(h, ".nitroflare.com") || h == "nitroflare.com" || h == "nitro.download":
+		return "nitroflare.com"
+	case strings.HasSuffix(h, ".turbobit.net") || h == "turbobit.net" || h == "turb.to" || h == "tbit.to":
+		return "turbobit.net"
+	case strings.HasSuffix(h, ".hitfile.net") || h == "hitfile.net" || h == "hil.to":
+		return "hitfile.net"
+	case strings.HasSuffix(h, ".gofile.io") || h == "gofile.io":
+		return "gofile.io"
+	case strings.HasSuffix(h, ".mediafire.com") || h == "mediafire.com":
+		return "mediafire.com"
+	case strings.HasSuffix(h, ".krakenfiles.com") || h == "krakenfiles.com":
+		return "krakenfiles.com"
+	case strings.HasSuffix(h, ".4shared.com") || h == "4shared.com":
+		return "4shared.com"
+	case strings.HasSuffix(h, ".send.cm") || h == "send.cm" || h == "send.now":
+		return "send.cm"
+	case strings.HasSuffix(h, ".dailyuploads.net") || h == "dailyuploads.net":
+		return "dailyuploads.net"
+	case strings.HasSuffix(h, ".clicknupload.click") || strings.HasSuffix(h, ".clicknupload.to") || strings.HasSuffix(h, ".clicknupload.cc") || strings.HasPrefix(h, "clicknupload."):
+		return "clicknupload"
+	case strings.HasSuffix(h, ".fikper.com") || h == "fikper.com":
+		return "fikper.com"
+	case strings.HasSuffix(h, ".Keep2Share.cc") || h == "k2s.cc" || strings.HasSuffix(h, ".k2s.cc") || h == "keep2share.cc":
+		return "k2s.cc"
+	}
+
+	// Collapse multi-part subdomains (e.g. dl4.somehost.com -> somehost.com)
+	parts := strings.Split(h, ".")
+	if len(parts) > 2 {
+		// Handle 2-part TLD like .co.uk or .com.br
+		lastTwo := parts[len(parts)-2] + "." + parts[len(parts)-1]
+		if lastTwo == "co.uk" || lastTwo == "com.br" || lastTwo == "co.jp" || lastTwo == "co.nz" {
+			if len(parts) >= 3 {
+				return strings.Join(parts[len(parts)-3:], ".")
+			}
+		}
+		return strings.Join(parts[len(parts)-2:], ".")
+	}
+	return h
+}
+
+func extractHostFromURL(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" {
+		return "unknown"
+	}
+	return normalizeHostDomain(u.Host)
+}
+
+func hostRootToken(h string) string {
+	norm := normalizeHostDomain(h)
+	if idx := strings.Index(norm, "."); idx != -1 {
+		return norm[:idx]
+	}
+	return norm
+}
+
+func extractFilenameFromURL(rawURL string, indexNum int, hostName string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err == nil {
+		// Check query parameters first if any (e.g. ?file=...)
+		for _, qk := range []string{"filename", "file", "name", "f"} {
+			if val := strings.TrimSpace(u.Query().Get(qk)); val != "" && strings.Contains(val, ".") {
+				if decoded, err := url.QueryUnescape(val); err == nil {
+					return decoded
+				}
+				return val
+			}
+		}
+
+		// Check URL path segments from right to left for a meaningful filename
+		segments := strings.Split(strings.Trim(u.Path, "/"), "/")
+		for i := len(segments) - 1; i >= 0; i-- {
+			seg := strings.TrimSpace(segments[i])
+			if seg == "" || strings.EqualFold(seg, "file") || strings.EqualFold(seg, "f") || strings.EqualFold(seg, "d") || strings.EqualFold(seg, "download") {
+				continue
+			}
+			if decoded, err := url.QueryUnescape(seg); err == nil && decoded != "" {
+				seg = decoded
+			}
+			seg = strings.TrimSuffix(seg, ".html")
+			seg = strings.TrimSuffix(seg, ".htm")
+			// If segment has a file extension or is descriptive, use it
+			if strings.Contains(seg, ".") && len(seg) >= 5 {
+				return seg
+			}
+		}
+	}
+	return fmt.Sprintf("CNL_Link_%02d (%s)", indexNum, hostName)
+}
+
+// decryptAllContainerCNLPayloads decrypts every CNL payload found on the page in order,
+// deduplicating identical payload batches while preserving duplicate lines within a batch
+// so row counts always stay aligned 1-to-1 with the container table.
+func decryptAllContainerCNLPayloads(payloads []CNLPayload, cfg *AppConfig) ([][]string, []string) {
+	var perPayload [][]string
+	var allURLs []string
+	seenBatchSig := make(map[string]bool)
+
+	for idx, p := range payloads {
+		urls, err := decryptCNLPayloadNative(p.KeyHex, p.CryptedB64)
+		if err != nil {
+			logMsg(fmt.Sprintf("CNL payload #%d decryption note: %v", idx+1, err), "DEBUG", cfg)
+			continue
+		}
+		if len(urls) == 0 {
+			continue
+		}
+		batchSig := strings.Join(urls, "\n")
+		if seenBatchSig[batchSig] {
+			continue
+		}
+		seenBatchSig[batchSig] = true
+
+		perPayload = append(perPayload, urls)
+		allURLs = append(allURLs, urls...)
+		logMsg(fmt.Sprintf("Decrypted CNL payload #%d in memory (%d URLs)", idx+1, len(urls)), "DEBUG", cfg)
+	}
+	return perPayload, allURLs
+}
+
+// matchCNLURLsToTableRows binds decrypted CNL URLs to table RowInfo indices (row.Index -> finalURL)
+// strictly when len(cnlURLsForHost) == len(tableRowsForHost).
+func matchCNLURLsToTableRows(
+	hostList []string,
+	hostsMap map[string][]RowInfo,
+	perPayloadURLs [][]string,
+	allCNLURLs []string,
+	cfg *AppConfig,
+) map[int]string {
+	boundRowURLs := make(map[int]string)
+	if len(allCNLURLs) == 0 || len(hostList) == 0 {
+		return boundRowURLs
+	}
+
+	// Build a lookup from URL domain -> table host name using normalized domains & root tokens
+	tableHostMatch := func(urlDomain string) string {
+		normURLDom := normalizeHostDomain(urlDomain)
+		urlRoot := hostRootToken(normURLDom)
+
+		for _, th := range hostList {
+			normTH := normalizeHostDomain(th)
+			if normTH == normURLDom {
+				return th
+			}
+		}
+		for _, th := range hostList {
+			thRoot := hostRootToken(th)
+			if thRoot != "" && thRoot != "unknown" && (thRoot == urlRoot || strings.Contains(normURLDom, thRoot) || strings.Contains(strings.ToLower(th), urlRoot)) {
+				return th
+			}
+		}
+		return ""
+	}
+
+	// Group CNL URLs by their matched table host
+	cnlByTableHost := make(map[string][]string)
+	var unmatchedPayloads [][]string
+	for _, batch := range perPayloadURLs {
+		var batchUnmatched []string
+		for _, u := range batch {
+			dom := extractHostFromURL(u)
+			matchedTH := tableHostMatch(dom)
+			if matchedTH != "" {
+				cnlByTableHost[matchedTH] = append(cnlByTableHost[matchedTH], u)
+			} else {
+				batchUnmatched = append(batchUnmatched, u)
+			}
+		}
+		if len(batchUnmatched) > 0 {
+			unmatchedPayloads = append(unmatchedPayloads, batchUnmatched)
+		}
+	}
+
+	// 1. Bind any table host where the domain-matched CNL URL count strictly equals the table row count
+	matchedHosts := make(map[string]bool)
+	for _, th := range hostList {
+		tRows := hostsMap[th]
+		cURLs := cnlByTableHost[th]
+		if len(tRows) > 0 && len(cURLs) == len(tRows) {
+			for i, r := range tRows {
+				boundRowURLs[r.Index] = cURLs[i]
+			}
+			matchedHosts[th] = true
+			logMsg(fmt.Sprintf("Bound %d Instant CNL URLs to host [%s] (exact count match %d == %d)",
+				len(cURLs), th, len(cURLs), len(tRows)), "DEBUG", cfg)
+		} else if len(cURLs) > 0 {
+			logMsg(fmt.Sprintf("Skipped CNL binding for host [%s]: CNL URL count (%d) != table row count (%d)",
+				th, len(cURLs), len(tRows)), "DEBUG", cfg)
+		}
+	}
+
+	// 2. Fallback for arbitrary/custom host names:
+	//    Case A: Single host in table and len(allCNLURLs) == len(tableRows)
+	if len(hostList) == 1 && !matchedHosts[hostList[0]] {
+		th := hostList[0]
+		tRows := hostsMap[th]
+		if len(allCNLURLs) == len(tRows) {
+			for i, r := range tRows {
+				boundRowURLs[r.Index] = allCNLURLs[i]
+			}
+			matchedHosts[th] = true
+			logMsg(fmt.Sprintf("Bound %d Instant CNL URLs to single container host [%s] (exact total count match)",
+				len(allCNLURLs), th), "DEBUG", cfg)
+		}
+	}
+
+	//    Case B: Ordered 1-to-1 match between remaining unmatched CNL payload batches and remaining
+	//    unmatched table hosts when their counts match in exact order (works even if 2 custom mirrors
+	//    both have 12 episodes!).
+	if len(unmatchedPayloads) > 0 {
+		var remainingHosts []string
+		for _, th := range hostList {
+			if !matchedHosts[th] && len(cnlByTableHost[th]) == 0 {
+				remainingHosts = append(remainingHosts, th)
+			}
+		}
+
+		if len(unmatchedPayloads) == len(remainingHosts) {
+			allCountsMatchInOrder := true
+			for i, th := range remainingHosts {
+				if len(hostsMap[th]) != len(unmatchedPayloads[i]) {
+					allCountsMatchInOrder = false
+					break
+				}
+			}
+			if allCountsMatchInOrder {
+				for i, th := range remainingHosts {
+					tRows := hostsMap[th]
+					batch := unmatchedPayloads[i]
+					for rIdx, r := range tRows {
+						boundRowURLs[r.Index] = batch[rIdx]
+					}
+					matchedHosts[th] = true
+					logMsg(fmt.Sprintf("Bound %d Instant CNL URLs to host [%s] (ordered 1-to-1 payload count match)",
+						len(batch), th), "DEBUG", cfg)
+				}
+			}
+		}
+
+		// Case C: Unique count match for any still-unmatched payload batch
+		for _, payloadBatch := range unmatchedPayloads {
+			var candidateHosts []string
+			for _, th := range hostList {
+				if !matchedHosts[th] && len(cnlByTableHost[th]) == 0 && len(hostsMap[th]) == len(payloadBatch) {
+					candidateHosts = append(candidateHosts, th)
+				}
+			}
+			if len(candidateHosts) == 1 {
+				th := candidateHosts[0]
+				tRows := hostsMap[th]
+				for i, r := range tRows {
+					boundRowURLs[r.Index] = payloadBatch[i]
+				}
+				matchedHosts[th] = true
+				logMsg(fmt.Sprintf("Bound %d Instant CNL URLs from payload to host [%s] (unique exact row count match)",
+					len(payloadBatch), th), "DEBUG", cfg)
+			}
+		}
+	}
+
+	return boundRowURLs
+}
+
+// buildRowsFromCNLOnly constructs virtual RowInfo entries when a container has 0 downloadable
+// table rows (CNL-only container) so Host Selection and [L] Select Specific Links work normally.
+func buildRowsFromCNLOnly(allCNLURLs []string, textOnlyRows []TextOnlyRow, cfg *AppConfig) []RowInfo {
+	var rows []RowInfo
+	useTextRows := len(textOnlyRows) == len(allCNLURLs)
+
+	for idx, u := range allCNLURLs {
+		hostName := extractHostFromURL(u)
+		filename := extractFilenameFromURL(u, idx+1, hostName)
+		size := "CNL"
+		isOnline := true
+
+		if useTextRows {
+			tr := textOnlyRows[idx]
+			if tr.Filename != "" && tr.Filename != "unknown" && tr.Filename != "undefined" {
+				filename = tr.Filename
+			}
+			if tr.Host != "" && tr.Host != "unknown" {
+				hostName = tr.Host
+			}
+			if tr.Size != "" && tr.Size != "unknown" {
+				size = tr.Size
+			}
+			isOnline = tr.IsOnline
+		}
+
+		rows = append(rows, RowInfo{
+			Index:            idx,
+			RowID:            fmt.Sprintf("cnl_%d", idx),
+			Filename:         filename,
+			Host:             hostName,
+			Size:             size,
+			IsOnline:         isOnline,
+			HasValidRealFile: true,
+		})
+	}
+
+	logMsg(fmt.Sprintf("Constructed %d virtual download rows from Click'n'Load (CNL-only container)", len(rows)), "INFO", cfg)
+	return rows
+}
+
+// ==============================================================================
 // CONTAINER EXTRACTION & LINK RESOLUTION
 // ==============================================================================
 
@@ -3741,6 +4200,7 @@ const FreezeAndExtractJS = `() => {
 
     const rows = Array.from(document.querySelectorAll('table tbody tr'));
     const parsed = [];
+    const textOnlyRows = [];
 
     rows.forEach((tr, idx) => {
         tr.setAttribute('data-pw-index', idx);
@@ -3820,17 +4280,88 @@ const FreezeAndExtractJS = `() => {
                 has_valid_real_file: hasValidRealFile,
                 direct_link: directLink
             });
+        } else if (titleTd || filename !== 'unknown') {
+            textOnlyRows.push({
+                filename: filename,
+                host: host,
+                size: size,
+                is_online: isOnline
+            });
         }
     });
 
+    // Extract all Click'n'Load (CNL) payloads on the page:
+    // 1. All CNLPOP('...', '<32-hex-key>', '<base64-crypted>') occurrences in attributes or HTML
+    // 2. All forms/containers with input[name="crypted"] + input[name="jk"]
+    const cnlPayloads = [];
+    const seenCNL = new Set();
+    const addCNL = (k, c) => {
+        if (!k || !c) return;
+        const cleanK = k.trim();
+        const cleanC = c.trim();
+        if (!/^[0-9a-fA-F]{32}$/.test(cleanK) || !cleanC) return;
+        const sig = cleanK.toLowerCase() + ':' + cleanC;
+        if (seenCNL.has(sig)) return;
+        seenCNL.add(sig);
+        cnlPayloads.push({ key_hex: cleanK, crypted_b64: cleanC });
+    };
+
+    const cnlPopGlobalRegex = /CNLPOP\s*\(\s*['"][^'"]*['"]\s*,\s*['"]([0-9a-fA-F]{32})['"]\s*,\s*['"]([^'"]+)['"]/gi;
+
+    document.querySelectorAll('[onclick], [onsubmit], form, button, a, script').forEach(el => {
+        const sources = [
+            el.getAttribute ? (el.getAttribute('onclick') || '') : '',
+            el.getAttribute ? (el.getAttribute('onsubmit') || '') : '',
+            el.tagName === 'SCRIPT' ? (el.textContent || '') : ''
+        ];
+        for (const src of sources) {
+            if (!src) continue;
+            let m;
+            cnlPopGlobalRegex.lastIndex = 0;
+            while ((m = cnlPopGlobalRegex.exec(src)) !== null) {
+                addCNL(m[1], m[2]);
+            }
+        }
+    });
+
+    if (document.documentElement && document.documentElement.innerHTML) {
+        const html = document.documentElement.innerHTML;
+        let m;
+        cnlPopGlobalRegex.lastIndex = 0;
+        while ((m = cnlPopGlobalRegex.exec(html)) !== null) {
+            addCNL(m[1], m[2]);
+        }
+    }
+
+    // Standard CNL2 hidden inputs: input[name="crypted"] + input[name="jk"]
+    document.querySelectorAll('form').forEach(form => {
+        const cEl = form.querySelector('input[name="crypted" i]');
+        const jkEl = form.querySelector('input[name="jk" i]');
+        if (cEl && jkEl && cEl.value && jkEl.value) {
+            const km = jkEl.value.match(/([0-9a-fA-F]{32})/);
+            if (km) addCNL(km[1], cEl.value);
+        }
+    });
+
+    const cInputs = Array.from(document.querySelectorAll('input[name="crypted" i]'));
+    const jkInputs = Array.from(document.querySelectorAll('input[name="jk" i]'));
+    for (let i = 0; i < Math.min(cInputs.length, jkInputs.length); i++) {
+        const cVal = cInputs[i].value || '';
+        const jkVal = jkInputs[i].value || '';
+        const km = jkVal.match(/([0-9a-fA-F]{32})/);
+        if (km && cVal) addCNL(km[1], cVal);
+    }
+
     return {
         title: containerTitle,
-        rows: parsed
+        rows: parsed,
+        text_only_rows: textOnlyRows,
+        cnl_payloads: cnlPayloads
     };
 }`
 
 func freezePageAndExtractContainerInfo(page *rod.Page, cfg *AppConfig) (*ContainerInfo, error) {
-	logMsg("Freezing page timers and parsing container title + table...", "DEBUG", cfg)
+	logMsg("Freezing page timers and parsing container title + table + CNL payloads...", "DEBUG", cfg)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
@@ -4399,20 +4930,22 @@ func waitForTableOrCaptcha(b *rod.Browser, keepalivePage *rod.Page, cfg *AppConf
 			evalCtx, evalCancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 			res, err := p.Context(evalCtx).Eval(`() => {
 				const tbl = document.querySelectorAll('table tbody tr td.status, table tbody tr td[title]').length;
+				const cnl = document.querySelectorAll('input[name="crypted" i], [onclick*="CNLPOP" i], [onsubmit*="CNLPOP" i], button.cnl, a.cnl').length;
 				const cap = document.querySelectorAll('form#cform, .protection').length ||
 				            (document.body && document.body.innerText.includes('Security Check') ? 1 : 0);
-				return { tbl, cap };
+				return { tbl, cnl, cap };
 			}`)
 			evalCancel()
 			if err == nil {
 				tblCount := res.Value.Get("tbl").Int()
+				cnlCount := res.Value.Get("cnl").Int()
 				capCount := res.Value.Get("cap").Int()
 
-				if tblCount > 0 {
+				if tblCount > 0 || (cnlCount > 0 && capCount == 0) {
 					if !announcedCaptcha {
-						logMsg("Active Session Cookie Detected! Captcha skipped & table loaded directly.", "SUCCESS", cfg)
+						logMsg("Active Session Cookie Detected! Captcha skipped & container loaded directly.", "SUCCESS", cfg)
 					} else {
-						logMsg("Captcha solved! Download links table loaded.", "SUCCESS", cfg)
+						logMsg("Captcha solved! Container links loaded.", "SUCCESS", cfg)
 					}
 					for w := 0; w < 8; w++ {
 						if checkCancelKeyPressed() {
@@ -4556,6 +5089,7 @@ func promptIndividualLinkSelection(
 	hostList []string,
 	hostsMap map[string][]RowInfo,
 	decryptedRowURLs map[int]string,
+	showCNLBadge bool,
 	cfg *AppConfig,
 ) ([]RowInfo, bool) {
 	var orderedRows []RowInfo
@@ -4583,7 +5117,7 @@ func promptIndividualLinkSelection(
 			fmt.Sprintf("Select Links — %s", containerTitle),
 		)
 
-		renderContainerInfoPanel(containerTitle, totalLinks, len(hostList), "", 0)
+		renderContainerInfoPanel(containerTitle, totalLinks, len(hostList), "", 0, showCNLBadge)
 
 		if warningMsg != "" {
 			printPanel([]string{"  " + warningMsg}, "", AccentAmber, 0, 1)
@@ -4847,8 +5381,25 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 	}
 
 	info, err := freezePageAndExtractContainerInfo(activeContainerPage, cfg)
-	if err != nil || info == nil || len(info.Rows) == 0 {
-		logMsg("No individual download rows found! (This container may only offer DLC / Click'n'Load).", "ERROR", cfg)
+	if err != nil || info == nil {
+		logMsg("Could not parse container page!", "ERROR", cfg)
+		fmt.Printf("\n  %sPress Enter to return to main menu...%s", AccentAmber, Reset)
+		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+		safeClosePage(activeContainerPage)
+		return "NEW_CONTAINER"
+	}
+
+	// Pre-decrypt all Click'n'Load (CNL) payloads in memory using native AES-128-CBC
+	perPayloadCNLURLs, allCNLURLs := decryptAllContainerCNLPayloads(info.CNLPayloads, cfg)
+	isCNLOnlyContainer := false
+
+	if len(info.Rows) == 0 && len(allCNLURLs) > 0 {
+		info.Rows = buildRowsFromCNLOnly(allCNLURLs, info.TextOnlyRows, cfg)
+		isCNLOnlyContainer = true
+	}
+
+	if len(info.Rows) == 0 {
+		logMsg("No individual download rows or Click'n'Load payloads found! (This container may only offer a restricted DLC file).", "ERROR", cfg)
 		fmt.Printf("\n  %sPress Enter to return to main menu...%s", AccentAmber, Reset)
 		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
 		safeClosePage(activeContainerPage)
@@ -4867,6 +5418,17 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 		hostsMap[r.Host] = append(hostsMap[r.Host], r)
 	}
 
+	// Bind CNL URLs to table row indices strictly where len(cnlURLsForHost) == len(tableRowsForHost)
+	var cnlRowURLs map[int]string
+	if isCNLOnlyContainer {
+		cnlRowURLs = make(map[int]string, len(allCNLURLs))
+		for idx, u := range allCNLURLs {
+			cnlRowURLs[idx] = u
+		}
+	} else {
+		cnlRowURLs = matchCNLURLsToTableRows(hostList, hostsMap, perPayloadCNLURLs, allCNLURLs, cfg)
+	}
+
 	session.SetPhase("IDLE")
 
 	decryptedStatus := make(map[string][2]int)
@@ -4883,6 +5445,7 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 
 	for !isPageClosed(b, activeContainerPage) {
 		session.SetPhase("IDLE")
+		activeCNLBadge := len(cnlRowURLs) > 0 && (cfg.GetBool("Behavior", "instant_cnl", true) || isCNLOnlyContainer)
 
 		printAppHeader(
 			"App / Container / Host Selection",
@@ -4890,7 +5453,7 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 			containerTitle,
 		)
 
-		renderContainerInfoPanel(containerTitle, len(rows), len(hostsMap), "", 0)
+		renderContainerInfoPanel(containerTitle, len(rows), len(hostsMap), "", 0, activeCNLBadge)
 
 		if len(lastDecryptedBatches) > 0 {
 			var batchLines []string
@@ -5032,7 +5595,7 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 			Bold + AccentMauve + "[S]" + Reset,
 			TextMain + "Application Settings" + Reset,
 			"",
-			TextMuted + "Browser, Debug, Save/Copy" + Reset,
+			TextMuted + "Browser, CNL, Debug, Save/Copy" + Reset,
 			"",
 		}})
 		tblRows = append(tblRows, tableRow{Cells: []string{
@@ -5114,6 +5677,7 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 				hostList,
 				hostsMap,
 				decryptedRowURLs,
+				activeCNLBadge,
 				cfg,
 			)
 			if isPageClosed(b, activeContainerPage) {
@@ -5159,6 +5723,7 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 		}
 
 		skipOffline := cfg.GetBool("Behavior", "skip_offline_links", false)
+		useInstantCNL := cfg.GetBool("Behavior", "instant_cnl", true)
 		reqDelay := DefaultRequestDelay
 		copyClip := cfg.GetBool("Output", "copy_to_clipboard", false)
 		lastActionBanners = nil
@@ -5167,6 +5732,7 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 
 		userCancelledBatch := false
 		browserClosedDuringBatch := false
+		usedCNLInThisBatch := false
 
 		for _, job := range jobsToProcess {
 			if userCancelledBatch || browserClosedDuringBatch {
@@ -5198,171 +5764,206 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 			var extractedForHost []ExtractedURL
 			var displayItemsForHost []DisplayBatchItem
 
-			printAppHeader(
-				fmt.Sprintf("App / Container / Decrypting (%s)", targetHost),
-				!isDebug(cfg),
-				fmt.Sprintf("Decrypting %s (%d links)...", targetHost, len(selectedRows)),
-			)
-			renderContainerInfoPanel(containerTitle, 0, 0, targetHost, len(selectedRows))
-			printCancelTip("Host Selection")
-			drainKeyboardBuffer()
-
-			type harvestedItem struct {
-				RowIndex int
-				Filename string
-				LinkURL  string
-			}
-			var harvestedLinks []harvestedItem
-
-			if !isDebug(cfg) {
-				renderProgressBarLine(0, len(selectedRows), 0)
-				for idx, row := range selectedRows {
-					if checkCancelKeyPressed() {
-						userCancelledBatch = true
+			// Check if all selected rows for this host can be resolved instantaneously via CNL
+			canResolveAllViaCNL := false
+			if (useInstantCNL || isCNLOnlyContainer) && len(selectedRows) > 0 {
+				allHaveCNL := true
+				for _, r := range selectedRows {
+					if cnlRowURLs[r.Index] == "" {
+						allHaveCNL = false
 						break
 					}
-					if isPageClosed(b, activeContainerPage) {
-						browserClosedDuringBatch = true
-						break
-					}
-					if _, alreadyDecrypted := decryptedRowURLs[row.Index]; alreadyDecrypted {
-						harvestedLinks = append(harvestedLinks, harvestedItem{row.Index, row.Filename, "CACHED"})
-						renderProgressBarLine(idx+1, len(selectedRows), idx+1)
-						continue
-					}
-					linkURL, cached := harvestedCache[row.Index]
-					if !cached {
-						var hErr error
-						linkURL, hErr = harvestIntermediateLinkURL(session, b, activeContainerPage, keepalivePage, row, cfg)
-						if errors.Is(hErr, ErrUserCancelled) {
-							userCancelledBatch = true
-							break
-						}
-						if errors.Is(hErr, ErrBrowserClosed) {
-							browserClosedDuringBatch = true
-							break
-						}
-						if linkURL != "" {
-							harvestedCache[row.Index] = linkURL
-						} else {
-							time.Sleep(200 * time.Millisecond)
-						}
-					}
-					if linkURL != "" {
-						harvestedLinks = append(harvestedLinks, harvestedItem{row.Index, row.Filename, linkURL})
-					}
-					renderProgressBarLine(idx+1, len(selectedRows), idx+1)
 				}
-				fmt.Print("\n")
-			} else {
-				for _, row := range selectedRows {
-					if checkCancelKeyPressed() {
-						userCancelledBatch = true
-						break
-					}
-					if isPageClosed(b, activeContainerPage) {
-						browserClosedDuringBatch = true
-						break
-					}
-					if _, alreadyDecrypted := decryptedRowURLs[row.Index]; alreadyDecrypted {
-						harvestedLinks = append(harvestedLinks, harvestedItem{row.Index, row.Filename, "CACHED"})
-						continue
-					}
-					linkURL, cached := harvestedCache[row.Index]
-					if !cached {
-						var hErr error
-						linkURL, hErr = harvestIntermediateLinkURL(session, b, activeContainerPage, keepalivePage, row, cfg)
-						if errors.Is(hErr, ErrUserCancelled) {
-							userCancelledBatch = true
-							break
-						}
-						if errors.Is(hErr, ErrBrowserClosed) {
-							browserClosedDuringBatch = true
-							break
-						}
-					}
-					if linkURL != "" {
-						harvestedCache[row.Index] = linkURL
-						harvestedLinks = append(harvestedLinks, harvestedItem{row.Index, row.Filename, linkURL})
-					}
-				}
+				canResolveAllViaCNL = allHaveCNL
 			}
 
-			if userCancelledBatch {
-				lastActionBanners = append(lastActionBanners,
-					fmt.Sprintf("%s! Decryption cancelled by user ([Esc] / [X]). Returned to Host Selection.%s", AccentAmber, Reset))
-				break
-			}
-			if browserClosedDuringBatch || isPageClosed(b, activeContainerPage) {
-				browserClosedDuringBatch = true
-				break
-			}
-
-			fmt.Println()
-			for i, item := range harvestedLinks {
-				if checkCancelKeyPressed() {
-					userCancelledBatch = true
-					break
+			if canResolveAllViaCNL {
+				// 0.00s Instant CNL Decryption Path (no button clicking or network hops!)
+				usedCNLInThisBatch = true
+				if isDebug(cfg) {
+					logMsg(fmt.Sprintf("Instantly decrypted %d links for [%s] via Click'n'Load (AES-128-CBC)",
+						len(selectedRows), targetHost), "SUCCESS", cfg)
 				}
-				if isPageClosed(b, activeContainerPage) {
-					browserClosedDuringBatch = true
-					break
-				}
-				if cachedFinal, ok := decryptedRowURLs[item.RowIndex]; ok && cachedFinal != "" {
-					printResolvedItem(i+1, len(harvestedLinks), item.Filename, cachedFinal, true)
-					extractedForHost = append(extractedForHost, ExtractedURL{item.Filename, cachedFinal})
-					displayItemsForHost = append(displayItemsForHost, DisplayBatchItem{item.Filename, cachedFinal, true})
-					allBatchURLsForClipboard = append(allBatchURLsForClipboard, cachedFinal)
-					continue
-				}
-
-				setWindowTitle(fmt.Sprintf("[%02d/%02d] Decrypting %s — %s", i+1, len(harvestedLinks), targetHost, containerTitle))
-				finalURL, rErr := resolveLinkSmart(
-					session,
-					b,
-					activeContainerPage,
-					workerHolder,
-					item.LinkURL,
-					item.Filename,
-					i+1,
-					len(harvestedLinks),
-					cfg,
-				)
-				if errors.Is(rErr, ErrUserCancelled) {
-					userCancelledBatch = true
-					break
-				}
-				if errors.Is(rErr, ErrBrowserClosed) {
-					browserClosedDuringBatch = true
-					break
-				}
-				if finalURL != "" {
-					decryptedRowURLs[item.RowIndex] = finalURL
-					extractedForHost = append(extractedForHost, ExtractedURL{item.Filename, finalURL})
-					displayItemsForHost = append(displayItemsForHost, DisplayBatchItem{item.Filename, finalURL, true})
+				for _, r := range selectedRows {
+					finalURL := cnlRowURLs[r.Index]
+					decryptedRowURLs[r.Index] = finalURL
+					extractedForHost = append(extractedForHost, ExtractedURL{r.Filename, finalURL})
+					displayItemsForHost = append(displayItemsForHost, DisplayBatchItem{r.Filename, finalURL, true})
 					allBatchURLsForClipboard = append(allBatchURLsForClipboard, finalURL)
-				} else {
-					displayItemsForHost = append(displayItemsForHost, DisplayBatchItem{
-						item.Filename,
-						"[TIMEOUT - Failed to resolve within 20s]",
-						false,
-					})
 				}
-				if reqDelay > 0 {
-					sleepSteps := int(reqDelay * 20)
-					if sleepSteps < 1 {
-						sleepSteps = 1
-					}
-					stepDur := time.Duration(reqDelay*float64(time.Second)) / time.Duration(sleepSteps)
-					for s := 0; s < sleepSteps; s++ {
+			} else if isCNLOnlyContainer && !useInstantCNL {
+				lastActionBanners = append(lastActionBanners,
+					fmt.Sprintf("%s! [%s] is a CNL-only container without table buttons. Enable [4] Instant CNL Decryption in Settings [S].%s",
+						AccentAmber, targetHost, Reset))
+				continue
+			} else {
+				// Standard Manual / Invisible Resolution Path
+				printAppHeader(
+					fmt.Sprintf("App / Container / Decrypting (%s)", targetHost),
+					!isDebug(cfg),
+					fmt.Sprintf("Decrypting %s (%d links)...", targetHost, len(selectedRows)),
+				)
+				renderContainerInfoPanel(containerTitle, 0, 0, targetHost, len(selectedRows), false)
+				printCancelTip("Host Selection")
+				drainKeyboardBuffer()
+
+				type harvestedItem struct {
+					RowIndex int
+					Filename string
+					LinkURL  string
+				}
+				var harvestedLinks []harvestedItem
+
+				if !isDebug(cfg) {
+					renderProgressBarLine(0, len(selectedRows), 0)
+					for idx, row := range selectedRows {
 						if checkCancelKeyPressed() {
 							userCancelledBatch = true
 							break
 						}
-						time.Sleep(stepDur)
+						if isPageClosed(b, activeContainerPage) {
+							browserClosedDuringBatch = true
+							break
+						}
+						if _, alreadyDecrypted := decryptedRowURLs[row.Index]; alreadyDecrypted {
+							harvestedLinks = append(harvestedLinks, harvestedItem{row.Index, row.Filename, "CACHED"})
+							renderProgressBarLine(idx+1, len(selectedRows), idx+1)
+							continue
+						}
+						linkURL, cached := harvestedCache[row.Index]
+						if !cached {
+							var hErr error
+							linkURL, hErr = harvestIntermediateLinkURL(session, b, activeContainerPage, keepalivePage, row, cfg)
+							if errors.Is(hErr, ErrUserCancelled) {
+								userCancelledBatch = true
+								break
+							}
+							if errors.Is(hErr, ErrBrowserClosed) {
+								browserClosedDuringBatch = true
+								break
+							}
+							if linkURL != "" {
+								harvestedCache[row.Index] = linkURL
+							} else {
+								time.Sleep(200 * time.Millisecond)
+							}
+						}
+						if linkURL != "" {
+							harvestedLinks = append(harvestedLinks, harvestedItem{row.Index, row.Filename, linkURL})
+						}
+						renderProgressBarLine(idx+1, len(selectedRows), idx+1)
 					}
-					if userCancelledBatch {
+					fmt.Print("\n")
+				} else {
+					for _, row := range selectedRows {
+						if checkCancelKeyPressed() {
+							userCancelledBatch = true
+							break
+						}
+						if isPageClosed(b, activeContainerPage) {
+							browserClosedDuringBatch = true
+							break
+						}
+						if _, alreadyDecrypted := decryptedRowURLs[row.Index]; alreadyDecrypted {
+							harvestedLinks = append(harvestedLinks, harvestedItem{row.Index, row.Filename, "CACHED"})
+							continue
+						}
+						linkURL, cached := harvestedCache[row.Index]
+						if !cached {
+							var hErr error
+							linkURL, hErr = harvestIntermediateLinkURL(session, b, activeContainerPage, keepalivePage, row, cfg)
+							if errors.Is(hErr, ErrUserCancelled) {
+								userCancelledBatch = true
+								break
+							}
+							if errors.Is(hErr, ErrBrowserClosed) {
+								browserClosedDuringBatch = true
+								break
+							}
+						}
+						if linkURL != "" {
+							harvestedCache[row.Index] = linkURL
+							harvestedLinks = append(harvestedLinks, harvestedItem{row.Index, row.Filename, linkURL})
+						}
+					}
+				}
+
+				if userCancelledBatch {
+					lastActionBanners = append(lastActionBanners,
+						fmt.Sprintf("%s! Decryption cancelled by user ([Esc] / [X]). Returned to Host Selection.%s", AccentAmber, Reset))
+					break
+				}
+				if browserClosedDuringBatch || isPageClosed(b, activeContainerPage) {
+					browserClosedDuringBatch = true
+					break
+				}
+
+				fmt.Println()
+				for i, item := range harvestedLinks {
+					if checkCancelKeyPressed() {
+						userCancelledBatch = true
 						break
+					}
+					if isPageClosed(b, activeContainerPage) {
+						browserClosedDuringBatch = true
+						break
+					}
+					if cachedFinal, ok := decryptedRowURLs[item.RowIndex]; ok && cachedFinal != "" {
+						printResolvedItem(i+1, len(harvestedLinks), item.Filename, cachedFinal, true)
+						extractedForHost = append(extractedForHost, ExtractedURL{item.Filename, cachedFinal})
+						displayItemsForHost = append(displayItemsForHost, DisplayBatchItem{item.Filename, cachedFinal, true})
+						allBatchURLsForClipboard = append(allBatchURLsForClipboard, cachedFinal)
+						continue
+					}
+
+					setWindowTitle(fmt.Sprintf("[%02d/%02d] Decrypting %s — %s", i+1, len(harvestedLinks), targetHost, containerTitle))
+					finalURL, rErr := resolveLinkSmart(
+						session,
+						b,
+						activeContainerPage,
+						workerHolder,
+						item.LinkURL,
+						item.Filename,
+						i+1,
+						len(harvestedLinks),
+						cfg,
+					)
+					if errors.Is(rErr, ErrUserCancelled) {
+						userCancelledBatch = true
+						break
+					}
+					if errors.Is(rErr, ErrBrowserClosed) {
+						browserClosedDuringBatch = true
+						break
+					}
+					if finalURL != "" {
+						decryptedRowURLs[item.RowIndex] = finalURL
+						extractedForHost = append(extractedForHost, ExtractedURL{item.Filename, finalURL})
+						displayItemsForHost = append(displayItemsForHost, DisplayBatchItem{item.Filename, finalURL, true})
+						allBatchURLsForClipboard = append(allBatchURLsForClipboard, finalURL)
+					} else {
+						displayItemsForHost = append(displayItemsForHost, DisplayBatchItem{
+							item.Filename,
+							"[TIMEOUT - Failed to resolve within 20s]",
+							false,
+						})
+					}
+					if reqDelay > 0 {
+						sleepSteps := int(reqDelay * 20)
+						if sleepSteps < 1 {
+							sleepSteps = 1
+						}
+						stepDur := time.Duration(reqDelay*float64(time.Second)) / time.Duration(sleepSteps)
+						for s := 0; s < sleepSteps; s++ {
+							if checkCancelKeyPressed() {
+								userCancelledBatch = true
+								break
+							}
+							time.Sleep(stepDur)
+						}
+						if userCancelledBatch {
+							break
+						}
 					}
 				}
 			}
@@ -5377,10 +5978,9 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 			if len(extractedForHost) > 0 {
 				totalHostRows := len(hostsMap[targetHost])
 				var cumulativeForHost []ExtractedURL
-				for idxRow, r := range hostsMap[targetHost] {
+				for _, r := range hostsMap[targetHost] {
 					if u, ok := decryptedRowURLs[r.Index]; ok && u != "" {
 						cumulativeForHost = append(cumulativeForHost, ExtractedURL{r.Filename, u})
-						hostsMap[targetHost][idxRow].IsOnline = true
 					}
 				}
 				bannerMsg := saveHostURLs(targetHost, containerTitle, containerURL, cumulativeForHost, cfg)
@@ -5399,6 +5999,7 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 				break
 			}
 		}
+		_ = usedCNLInThisBatch
 
 		if copyClip && len(allBatchURLsForClipboard) > 0 {
 			if copyTextToClipboard(strings.Join(allBatchURLsForClipboard, "\n")) {
