@@ -1652,19 +1652,29 @@ func renderContainerInfoPanel(containerTitle string, totalLinks int, totalHosts 
 
 	cnlSegment := ""
 	if showCNLBadge {
-		cnlSegment = fmt.Sprintf("  %s│%s  %s⚡ Instant CNL%s", BorderSubtle, Reset, Bold+AccentAmber, Reset)
+		cnlSegment = fmt.Sprintf(" %s│%s %s⚡ CNL%s", BorderSubtle, Reset, Bold+AccentAmber, Reset)
 	}
 
 	var rightText string
 	if hostName != "" {
-		rightText = fmt.Sprintf("%s  %s│%s  %sHost:%s %s%s%s %s(%d links)%s",
+		rightText = fmt.Sprintf("%s %s│%s %sFound:%s %s%d%s %slinks%s %s│%s %sHost:%s %s%s%s",
 			cnlSegment,
 			BorderSubtle, Reset,
 			TextMuted, Reset,
-			Bold+AccentTeal, hostName, Reset,
-			TextMuted, hostLinks, Reset)
+			Bold+AccentTeal, hostLinks, Reset,
+			TextMuted, Reset,
+			BorderSubtle, Reset,
+			TextMuted, Reset,
+			Bold+AccentTeal, hostName, Reset)
+	} else if totalHosts <= 1 {
+		rightText = fmt.Sprintf("%s %s│%s %sFound:%s %s%d%s %slinks%s",
+			cnlSegment,
+			BorderSubtle, Reset,
+			TextMuted, Reset,
+			Bold+AccentTeal, totalLinks, Reset,
+			TextMuted, Reset)
 	} else {
-		rightText = fmt.Sprintf("%s  %s│%s  %sFound:%s %s%d%s %slinks across%s %s%d%s %shosts%s",
+		rightText = fmt.Sprintf("%s %s│%s %sFound:%s %s%d%s %slinks,%s %s%d%s %shosts%s",
 			cnlSegment,
 			BorderSubtle, Reset,
 			TextMuted, Reset,
@@ -4998,13 +5008,22 @@ type HostBatch struct {
 	Items []DisplayBatchItem
 }
 
+type ExtractedLinkViewItem struct {
+	Host           string
+	HostIndex      int
+	HostTotalCount int
+	Filename       string
+	URL            string
+	Success        bool
+}
+
 func saveHostURLs(hostName, containerTitle, containerURL string, extractedURLs []ExtractedURL, cfg *AppConfig) string {
 	if len(extractedURLs) == 0 {
 		return ""
 	}
 
 	if !cfg.GetBool("Output", "save_to_file", true) {
-		return fmt.Sprintf("%s✓ Extracted %d URLs for [%s]%s %s(File saving disabled — Press [C] to copy)%s",
+		return fmt.Sprintf("%s✓ Extracted %d URLs for [%s]%s %s(Auto-save to .txt is disabled)%s",
 			Bold+AccentGreen, len(extractedURLs), hostName, Reset,
 			TextMuted, Reset)
 	}
@@ -5307,6 +5326,464 @@ func promptIndividualLinkSelection(
 }
 
 // ==============================================================================
+// DEDICATED VIEW EXTRACTED LINKS PAGE ([V])
+// ==============================================================================
+
+func buildCumulativeExtractedEntries(
+	hostList []string,
+	hostsMap map[string][]RowInfo,
+	decryptedRowURLs map[int]string,
+	failedRowMessages map[int]string,
+) ([]ExtractedLinkViewItem, []string, map[string][]string, []string) {
+	var allEntries []ExtractedLinkViewItem
+	var extractedHosts []string
+	validURLsByHost := make(map[string][]string)
+	var allValidURLs []string
+
+	for _, h := range hostList {
+		var hostEntries []ExtractedLinkViewItem
+		for _, r := range hostsMap[h] {
+			if finalURL, ok := decryptedRowURLs[r.Index]; ok && finalURL != "" {
+				hostEntries = append(hostEntries, ExtractedLinkViewItem{
+					Host:     h,
+					Filename: r.Filename,
+					URL:      finalURL,
+					Success:  true,
+				})
+				validURLsByHost[h] = append(validURLsByHost[h], finalURL)
+				allValidURLs = append(allValidURLs, finalURL)
+			} else if failMsg, failed := failedRowMessages[r.Index]; failed && failMsg != "" {
+				hostEntries = append(hostEntries, ExtractedLinkViewItem{
+					Host:     h,
+					Filename: r.Filename,
+					URL:      failMsg,
+					Success:  false,
+				})
+			}
+		}
+		if len(hostEntries) > 0 {
+			extractedHosts = append(extractedHosts, h)
+			totH := len(hostEntries)
+			for i := range hostEntries {
+				hostEntries[i].HostIndex = i + 1
+				hostEntries[i].HostTotalCount = totH
+			}
+			allEntries = append(allEntries, hostEntries...)
+		}
+	}
+
+	return allEntries, extractedHosts, validURLsByHost, allValidURLs
+}
+
+func showExtractedLinksScreen(
+	b *rod.Browser,
+	activeContainerPage *rod.Page,
+	containerTitle string,
+	totalContainerLinks int,
+	hostList []string,
+	hostsMap map[string][]RowInfo,
+	decryptedRowURLs map[int]string,
+	failedRowMessages map[int]string,
+	showCNLBadge bool,
+	cfg *AppConfig,
+) {
+	allEntries, extractedHosts, validURLsByHost, allValidURLs := buildCumulativeExtractedEntries(
+		hostList,
+		hostsMap,
+		decryptedRowURLs,
+		failedRowMessages,
+	)
+	if len(allEntries) == 0 {
+		return
+	}
+
+	entriesByHost := make(map[string][]ExtractedLinkViewItem)
+	for _, e := range allEntries {
+		entriesByHost[e.Host] = append(entriesByHost[e.Host], e)
+	}
+
+	var copyableHosts []string
+	for _, h := range extractedHosts {
+		if len(validURLsByHost[h]) > 0 {
+			copyableHosts = append(copyableHosts, h)
+		}
+	}
+
+	const pageSize = 10
+	activeHostFilter := ""
+	currentPage := 1
+	statusBanner := ""
+	statusBorder := AccentGreen
+
+	for !isPageClosed(b, activeContainerPage) {
+		entries := allEntries
+		if activeHostFilter != "" {
+			entries = entriesByHost[activeHostFilter]
+		}
+		totalEntries := len(entries)
+		totalPages := (totalEntries + pageSize - 1) / pageSize
+		if totalPages < 1 {
+			totalPages = 1
+		}
+		if currentPage > totalPages {
+			currentPage = totalPages
+		}
+
+		breadcrumb := "App / Container / View Extracted Links"
+		if activeHostFilter != "" {
+			breadcrumb = fmt.Sprintf("App / Container / View Extracted Links (%s)", activeHostFilter)
+		}
+		if totalPages > 1 {
+			if activeHostFilter != "" {
+				breadcrumb = fmt.Sprintf("App / Container / View Extracted Links (%s — Page %d of %d)", activeHostFilter, currentPage, totalPages)
+			} else {
+				breadcrumb = fmt.Sprintf("App / Container / View Extracted Links (Page %d of %d)", currentPage, totalPages)
+			}
+		}
+		printAppHeader(
+			breadcrumb,
+			!isDebug(cfg),
+			fmt.Sprintf("Extracted Links — %s", containerTitle),
+		)
+
+		if activeHostFilter != "" {
+			renderContainerInfoPanel(containerTitle, 0, 0, activeHostFilter, totalEntries, showCNLBadge)
+		} else {
+			renderContainerInfoPanel(containerTitle, totalContainerLinks, len(hostList), "", 0, showCNLBadge)
+		}
+
+		startIdx := (currentPage - 1) * pageSize
+		endIdx := startIdx + pageSize
+		if endIdx > totalEntries {
+			endIdx = totalEntries
+		}
+
+		var linkLines []string
+		prevHost := ""
+		for idx := startIdx; idx < endIdx; idx++ {
+			entry := entries[idx]
+			if entry.Host != prevHost {
+				if prevHost != "" {
+					linkLines = append(linkLines, "")
+				}
+				hostHeaderTitle := fmt.Sprintf("%sHost: %s (%d links)%s",
+					Bold+AccentLavender, entry.Host, entry.HostTotalCount, Reset)
+				if activeHostFilter != "" && len(extractedHosts) > 1 {
+					hostHeaderTitle = fmt.Sprintf("%sHost: %s (%d links)%s %s│ Filtered View (Press [A] for All Hosts)%s",
+						Bold+AccentLavender, entry.Host, entry.HostTotalCount, Reset,
+						TextMuted, Reset)
+				}
+				linkLines = append(linkLines, formatRuleLine("─", hostHeaderTitle, UIWidth-6))
+				prevHost = entry.Host
+			}
+			formatted := formatResolvedItemMarkup(
+				entry.HostIndex,
+				entry.HostTotalCount,
+				entry.Filename,
+				entry.URL,
+				entry.Success,
+			)
+			linkLines = append(linkLines, strings.Split(formatted, "\n")...)
+		}
+
+		var panelTitle string
+		if activeHostFilter != "" {
+			panelTitle = fmt.Sprintf("%sEXTRACTED LINKS — %s%s %s(Showing %d of %d)%s",
+				Bold+AccentTeal, strings.ToUpper(activeHostFilter), Reset,
+				TextMain, totalEntries, totalEntries, Reset)
+		} else {
+			hostWord := "hosts"
+			if len(extractedHosts) == 1 {
+				hostWord = "host"
+			}
+			panelTitle = fmt.Sprintf("%sEXTRACTED LINKS%s %s(Showing %d of %d, %d %s)%s",
+				Bold+AccentTeal, Reset,
+				TextMain, totalEntries, totalEntries, len(extractedHosts), hostWord, Reset)
+		}
+		panelBorder := BorderAccent
+
+		if totalPages > 1 {
+			navHint := "Press [N] for Next Page"
+			if currentPage == totalPages {
+				navHint = "Press [P] for Previous Page"
+			} else if currentPage > 1 {
+				navHint = "Press [N] Next Page  /  [P] Previous Page"
+			}
+			hostTag := ""
+			if activeHostFilter != "" {
+				hostTag = fmt.Sprintf(" [%s]", activeHostFilter)
+			}
+			panelTitle = fmt.Sprintf("%sPAGE %d OF %d%s%s %s(Showing Links %d–%d of %d)%s %s│%s %s%s%s",
+				Bold+AccentAmber, currentPage, totalPages, hostTag, Reset,
+				TextMain, startIdx+1, endIdx, totalEntries, Reset,
+				BorderSubtle, Reset,
+				Bold+AccentTeal, navHint, Reset)
+		}
+
+		printPanel(linkLines, panelTitle, panelBorder, 0, 2)
+
+		if statusBanner != "" {
+			printPanel([]string{"  " + statusBanner}, "", statusBorder, 0, 1)
+			statusBanner = ""
+		}
+
+		cols := []tableCol{
+			{Header: "Key", Width: 6, Justify: "center", NoWrap: true},
+			{Header: "Action", Width: 26, Justify: "left", NoWrap: true},
+			{Header: "Details", Width: 0, Justify: "left", NoWrap: true},
+		}
+
+		var ctrlRows []tableRow
+		var validKeys []string
+		var promptParts []string
+
+		if currentPage < totalPages {
+			nextStart := currentPage*pageSize + 1
+			nextEnd := (currentPage + 1) * pageSize
+			if nextEnd > totalEntries {
+				nextEnd = totalEntries
+			}
+			ctrlRows = append(ctrlRows, tableRow{Cells: []string{
+				Bold + AccentAmber + "[N]" + Reset,
+				Bold + AccentAmber + "Next Page ▶" + Reset,
+				fmt.Sprintf("%sView extracted links %d–%d (Page %d of %d)%s",
+					AccentAmber, nextStart, nextEnd, currentPage+1, totalPages, Reset),
+			}})
+			validKeys = append(validKeys, "N")
+			promptParts = append(promptParts, "N=Next")
+		}
+		if currentPage > 1 {
+			prevStart := (currentPage-2)*pageSize + 1
+			prevEnd := (currentPage - 1) * pageSize
+			ctrlRows = append(ctrlRows, tableRow{Cells: []string{
+				Bold + AccentLavender + "[P]" + Reset,
+				Bold + AccentLavender + "◀ Previous Page" + Reset,
+				fmt.Sprintf("%sView extracted links %d–%d (Page %d of %d)%s",
+					AccentLavender, prevStart, prevEnd, currentPage-1, totalPages, Reset),
+			}})
+			validKeys = append(validKeys, "P")
+			promptParts = append(promptParts, "P=Prev")
+		}
+
+		if len(extractedHosts) > 1 {
+			if activeHostFilter == "" {
+				ctrlRows = append(ctrlRows, tableRow{Cells: []string{
+					Bold + AccentMauve + "[F]" + Reset,
+					TextMain + "Filter / View by Host" + Reset,
+					fmt.Sprintf("%sView links for a single host (%d hosts available)%s",
+						TextMuted, len(extractedHosts), Reset),
+				}})
+				validKeys = append(validKeys, "F")
+				promptParts = append(promptParts, "F=Filter Host")
+			} else {
+				ctrlRows = append(ctrlRows, tableRow{Cells: []string{
+					Bold + AccentMauve + "[F]" + Reset,
+					TextMain + "Switch Host Filter" + Reset,
+					fmt.Sprintf("%sViewing: %s%s%s (%d links) │ Switch to another host%s",
+						TextMuted, Bold+AccentTeal, activeHostFilter, Reset+TextMuted, totalEntries, Reset),
+				}})
+				ctrlRows = append(ctrlRows, tableRow{Cells: []string{
+					Bold + AccentLavender + "[A]" + Reset,
+					TextMain + "Show All Hosts" + Reset,
+					fmt.Sprintf("%sReturn to combined view (%d links, %d hosts)%s",
+						TextMuted, len(allEntries), len(extractedHosts), Reset),
+				}})
+				validKeys = append(validKeys, "F", "A")
+				promptParts = append(promptParts, "F=Switch Host", "A=All Hosts")
+			}
+		}
+
+		if activeHostFilter != "" {
+			urlsForActive := validURLsByHost[activeHostFilter]
+			if len(urlsForActive) > 0 {
+				ctrlRows = append(ctrlRows, tableRow{Cells: []string{
+					Bold + AccentGreen + "[C]" + Reset,
+					Bold + TextMain + "Copy Shown Host URLs" + Reset,
+					fmt.Sprintf("%sCopy all %d decrypted URL(s) for [%s] to Clipboard%s",
+						TextMuted, len(urlsForActive), activeHostFilter, Reset),
+				}})
+				validKeys = append(validKeys, "C")
+				promptParts = append(promptParts, "C=Copy Host")
+			}
+		} else if len(allValidURLs) > 0 {
+			hostWord := "host"
+			if len(copyableHosts) != 1 {
+				hostWord = "hosts"
+			}
+			ctrlRows = append(ctrlRows, tableRow{Cells: []string{
+				Bold + AccentGreen + "[C]" + Reset,
+				Bold + TextMain + "Copy All Extracted URLs" + Reset,
+				fmt.Sprintf("%sCopy all %d decrypted URL(s) (%d %s) to Clipboard%s",
+					TextMuted, len(allValidURLs), len(copyableHosts), hostWord, Reset),
+			}})
+			validKeys = append(validKeys, "C")
+			promptParts = append(promptParts, "C=Copy All")
+		}
+
+		if len(copyableHosts) > 1 {
+			ctrlRows = append(ctrlRows, tableRow{Cells: []string{
+				Bold + AccentTeal + "[H]" + Reset,
+				TextMain + "Copy URLs by Host" + Reset,
+				fmt.Sprintf("%sSelect a single host to copy its URLs (%d hosts available)%s",
+					TextMuted, len(copyableHosts), Reset),
+			}})
+			validKeys = append(validKeys, "H")
+			promptParts = append(promptParts, "H=Copy Host")
+		}
+
+		saveToFileEnabled := cfg.GetBool("Output", "save_to_file", true)
+		if saveToFileEnabled {
+			ctrlRows = append(ctrlRows, tableRow{Cells: []string{
+				Bold + AccentAmber + "[O]" + Reset,
+				TextMain + "Open Output Folder" + Reset,
+				TextMuted + "Open saved .txt folder in Windows Explorer" + Reset,
+			}})
+			validKeys = append(validKeys, "O")
+			promptParts = append(promptParts, "O=Folder")
+		}
+		validKeys = append(validKeys, "B", "V")
+		promptParts = append(promptParts, "Esc=Back")
+
+		ctrlRows = append(ctrlRows, tableRow{Cells: []string{
+			Bold + AccentAmber + "[Esc]" + Reset,
+			TextMuted + "Back to Host Selection" + Reset,
+			TextMuted + "Return to container host list" + Reset,
+		}})
+
+		printPanel(renderTable(cols, ctrlRows, false, UIWidth-4), "", BorderSubtle, 0, 1)
+
+		key := waitForSingleKey(
+			fmt.Sprintf("\n  %sPress key [%s]: %s", AccentTeal, strings.Join(promptParts, ", "), Reset),
+			validKeys,
+			0,
+			func() bool { return isPageClosed(b, activeContainerPage) },
+			true,
+		)
+
+		if key == "" || key == "ESC" || key == "B" || key == "V" || isPageClosed(b, activeContainerPage) {
+			return
+		} else if key == "N" && currentPage < totalPages {
+			currentPage++
+		} else if key == "P" && currentPage > 1 {
+			currentPage--
+		} else if key == "A" && activeHostFilter != "" {
+			activeHostFilter = ""
+			currentPage = 1
+			statusBanner = fmt.Sprintf("%s✓ Showing all %d extracted links (%d hosts).%s",
+				AccentGreen, len(allEntries), len(extractedHosts), Reset)
+			statusBorder = AccentGreen
+		} else if key == "F" && len(extractedHosts) > 1 {
+			var hostOpts []string
+			for i, h := range extractedHosts {
+				labelStyle := TextMain
+				if h == activeHostFilter {
+					labelStyle = Bold + AccentGreen
+				}
+				hostOpts = append(hostOpts, fmt.Sprintf("%s[%d]%s %s%s%s %s(%d)%s",
+					Bold+AccentTeal, i+1, Reset,
+					labelStyle, h, Reset,
+					TextMuted, len(entriesByHost[h]), Reset))
+			}
+			filterValidLetters := []string{"B"}
+			promptRange := fmt.Sprintf("1-%d, Esc", len(extractedHosts))
+			if activeHostFilter != "" {
+				hostOpts = append(hostOpts, fmt.Sprintf("%s[A]%s %sAll Hosts (%d)%s",
+					Bold+AccentLavender, Reset, TextMain, len(allEntries), Reset))
+				filterValidLetters = append(filterValidLetters, "A")
+				promptRange = fmt.Sprintf("1-%d, A=All, Esc", len(extractedHosts))
+			}
+			hostOpts = append(hostOpts, fmt.Sprintf("%s[Esc]%s %sCancel%s", Bold+AccentAmber, Reset, TextMuted, Reset))
+			fmt.Printf("\n  %sSelect host to view:%s  %s\n", TextMuted, Reset, strings.Join(hostOpts, "   "))
+
+			fChoice := waitForSingleKey(
+				fmt.Sprintf("  %sPress host number [%s]: %s", AccentTeal, promptRange, Reset),
+				filterValidLetters,
+				len(extractedHosts),
+				func() bool { return isPageClosed(b, activeContainerPage) },
+				true,
+			)
+			if fChoice == "A" && activeHostFilter != "" {
+				activeHostFilter = ""
+				currentPage = 1
+				statusBanner = fmt.Sprintf("%s✓ Showing all %d extracted links (%d hosts).%s",
+					AccentGreen, len(allEntries), len(extractedHosts), Reset)
+				statusBorder = AccentGreen
+			} else if fIdx, err := strconv.Atoi(fChoice); err == nil && fIdx >= 1 && fIdx <= len(extractedHosts) {
+				chosenHost := extractedHosts[fIdx-1]
+				activeHostFilter = chosenHost
+				currentPage = 1
+				statusBanner = fmt.Sprintf("%s✓ Filtered view to [%s] (%d links). Press [A] anytime to show all hosts.%s",
+					AccentGreen, chosenHost, len(entriesByHost[chosenHost]), Reset)
+				statusBorder = AccentGreen
+			}
+		} else if key == "C" {
+			if activeHostFilter != "" {
+				urlsForActive := validURLsByHost[activeHostFilter]
+				if len(urlsForActive) > 0 && copyTextToClipboard(strings.Join(urlsForActive, "\n")) {
+					statusBanner = fmt.Sprintf("%s✓ Copied %d decrypted URL(s) for [%s] to Windows Clipboard!%s",
+						Bold+AccentGreen, len(urlsForActive), activeHostFilter, Reset)
+					statusBorder = AccentGreen
+				} else {
+					statusBanner = fmt.Sprintf("%s! Could not copy URLs for [%s] to Windows Clipboard.%s",
+						AccentCoral, activeHostFilter, Reset)
+					statusBorder = AccentCoral
+				}
+			} else if len(allValidURLs) > 0 {
+				if copyTextToClipboard(strings.Join(allValidURLs, "\n")) {
+					hostWord := "host"
+					if len(copyableHosts) != 1 {
+						hostWord = "hosts"
+					}
+					statusBanner = fmt.Sprintf("%s✓ Copied all %d decrypted URL(s) (%d %s) to Windows Clipboard!%s",
+						Bold+AccentGreen, len(allValidURLs), len(copyableHosts), hostWord, Reset)
+					statusBorder = AccentGreen
+				} else {
+					statusBanner = fmt.Sprintf("%s! Could not copy URLs to Windows Clipboard.%s", AccentCoral, Reset)
+					statusBorder = AccentCoral
+				}
+			}
+		} else if key == "H" && len(copyableHosts) > 1 {
+			var hostOpts []string
+			for i, h := range copyableHosts {
+				hostOpts = append(hostOpts, fmt.Sprintf("%s[%d]%s %s%s%s %s(%d)%s",
+					Bold+AccentTeal, i+1, Reset,
+					TextMain, h, Reset,
+					TextMuted, len(validURLsByHost[h]), Reset))
+			}
+			hostOpts = append(hostOpts, fmt.Sprintf("%s[Esc]%s %sCancel%s", Bold+AccentAmber, Reset, TextMuted, Reset))
+			fmt.Printf("\n  %sSelect host to copy:%s  %s\n", TextMuted, Reset, strings.Join(hostOpts, "   "))
+
+			hChoice := waitForSingleKey(
+				fmt.Sprintf("  %sPress host number [1-%d, Esc]: %s", AccentTeal, len(copyableHosts), Reset),
+				[]string{"B"},
+				len(copyableHosts),
+				func() bool { return isPageClosed(b, activeContainerPage) },
+				true,
+			)
+			if hIdx, err := strconv.Atoi(hChoice); err == nil && hIdx >= 1 && hIdx <= len(copyableHosts) {
+				chosenHost := copyableHosts[hIdx-1]
+				urlsForChosen := validURLsByHost[chosenHost]
+				if len(urlsForChosen) > 0 && copyTextToClipboard(strings.Join(urlsForChosen, "\n")) {
+					statusBanner = fmt.Sprintf("%s✓ Copied %d decrypted URL(s) for [%s] to Windows Clipboard!%s",
+						Bold+AccentGreen, len(urlsForChosen), chosenHost, Reset)
+					statusBorder = AccentGreen
+				} else {
+					statusBanner = fmt.Sprintf("%s! Could not copy URLs for [%s] to Windows Clipboard.%s",
+						AccentCoral, chosenHost, Reset)
+					statusBorder = AccentCoral
+				}
+			}
+		} else if key == "O" && saveToFileEnabled {
+			saveDir := resolveSaveDir(cfg)
+			openFolderInExplorer(saveDir)
+			statusBanner = fmt.Sprintf("%s✓ Opened folder in Explorer:%s %s%s%s",
+				AccentGreen, Reset, AccentTeal, saveDir, Reset)
+			statusBorder = AccentGreen
+		}
+	}
+}
+
+// ==============================================================================
 // SINGLE CONTAINER WORKFLOW
 // ==============================================================================
 
@@ -5433,6 +5910,7 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 
 	decryptedStatus := make(map[string][2]int)
 	decryptedRowURLs := make(map[int]string)
+	failedRowMessages := make(map[int]string)
 	harvestedCache := make(map[int]string)
 	workerHolder := &WorkerHolder{}
 	var lastActionBanners []string
@@ -5447,6 +5925,22 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 		session.SetPhase("IDLE")
 		activeCNLBadge := len(cnlRowURLs) > 0 && (cfg.GetBool("Behavior", "instant_cnl", true) || isCNLOnlyContainer)
 
+		cumulativeEntries, extractedHosts, _, _ := buildCumulativeExtractedEntries(
+			hostList,
+			hostsMap,
+			decryptedRowURLs,
+			failedRowMessages,
+		)
+
+		lastBatchValidCount := 0
+		for _, batch := range lastDecryptedBatches {
+			for _, item := range batch.Items {
+				if item.Success {
+					lastBatchValidCount++
+				}
+			}
+		}
+
 		printAppHeader(
 			"App / Container / Host Selection",
 			!isDebug(cfg),
@@ -5454,24 +5948,6 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 		)
 
 		renderContainerInfoPanel(containerTitle, len(rows), len(hostsMap), "", 0, activeCNLBadge)
-
-		if len(lastDecryptedBatches) > 0 {
-			var batchLines []string
-			for bIdx, batch := range lastDecryptedBatches {
-				if bIdx > 0 {
-					batchLines = append(batchLines, "")
-				}
-				batchLines = append(batchLines, fmt.Sprintf("%sHost: %s (%d links)%s",
-					Bold+AccentLavender, batch.Host, len(batch.Items), Reset))
-				totB := len(batch.Items)
-				for idxB, item := range batch.Items {
-					formatted := formatResolvedItemMarkup(idxB+1, totB, item.Filename, item.URL, item.Success)
-					batchLines = append(batchLines, strings.Split(formatted, "\n")...)
-				}
-			}
-			title := Bold + AccentTeal + "Extracted Links (Press [C] to copy all URLs to clipboard)" + Reset
-			printPanel(batchLines, title, BorderAccent, 0, 1)
-		}
 
 		if len(lastActionBanners) > 0 {
 			var bLines []string
@@ -5568,12 +6044,25 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 			TextMuted + "Pick specific files (e.g. 1, 3, 4-6)" + Reset,
 			"",
 		}})
-		if len(lastDecryptedBatches) > 0 {
+		if len(cumulativeEntries) > 0 {
+			hostWord := "host"
+			if len(extractedHosts) != 1 {
+				hostWord = "hosts"
+			}
+			tblRows = append(tblRows, tableRow{Cells: []string{
+				Bold + AccentTeal + "[V]" + Reset,
+				Bold + TextMain + "View Extracted Links" + Reset,
+				fmt.Sprintf("%s%d links%s", TextMuted, len(cumulativeEntries), Reset),
+				fmt.Sprintf("%sView decrypted filenames & URLs (%d %s)%s", TextMuted, len(extractedHosts), hostWord, Reset),
+				"",
+			}})
+		}
+		if lastBatchValidCount > 0 {
 			tblRows = append(tblRows, tableRow{Cells: []string{
 				Bold + AccentLavender + "[C]" + Reset,
-				TextMain + "Copy Shown URLs" + Reset,
-				"",
-				TextMuted + "Copy extracted links to Clipboard" + Reset,
+				TextMain + "Copy Extracted URLs" + Reset,
+				fmt.Sprintf("%s%d links%s", TextMuted, lastBatchValidCount, Reset),
+				TextMuted + "Copy last extracted URLs to Clipboard" + Reset,
 				"",
 			}})
 		}
@@ -5608,12 +6097,19 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 
 		printPanel(renderTable(cols, tblRows, false, UIWidth-4), "", BorderSubtle, 0, 1)
 
-		validKeys := []string{"A", "L", "N", "O", "S", "Q"}
-		promptKeys := fmt.Sprintf("1-%d, A, L, N, O, S, Q", len(hostList))
-		if len(lastDecryptedBatches) > 0 {
-			validKeys = append(validKeys, "C")
-			promptKeys = fmt.Sprintf("1-%d, A, L, C, N, O, S, Q", len(hostList))
+		validKeys := []string{"A", "L"}
+		promptParts := []string{fmt.Sprintf("1-%d", len(hostList)), "A", "L"}
+		if len(cumulativeEntries) > 0 {
+			validKeys = append(validKeys, "V")
+			promptParts = append(promptParts, "V")
 		}
+		if lastBatchValidCount > 0 {
+			validKeys = append(validKeys, "C")
+			promptParts = append(promptParts, "C")
+		}
+		validKeys = append(validKeys, "N", "O", "S", "Q")
+		promptParts = append(promptParts, "N", "O", "S", "Q")
+		promptKeys := strings.Join(promptParts, ", ")
 
 		choice := waitForSingleKey(
 			fmt.Sprintf("\n  %sPress key [%s]: %s", AccentTeal, promptKeys, Reset),
@@ -5635,7 +6131,21 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 			safeClosePage(workerHolder.Page)
 			safeClosePage(activeContainerPage)
 			return "NEW_CONTAINER"
-		} else if choice == "C" && len(lastDecryptedBatches) > 0 {
+		} else if choice == "V" && len(cumulativeEntries) > 0 {
+			showExtractedLinksScreen(
+				b,
+				activeContainerPage,
+				containerTitle,
+				len(rows),
+				hostList,
+				hostsMap,
+				decryptedRowURLs,
+				failedRowMessages,
+				activeCNLBadge,
+				cfg,
+			)
+			continue
+		} else if choice == "C" && lastBatchValidCount > 0 {
 			var urlsToCopy []string
 			for _, batch := range lastDecryptedBatches {
 				for _, item := range batch.Items {
@@ -5646,7 +6156,7 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 			}
 			if len(urlsToCopy) > 0 && copyTextToClipboard(strings.Join(urlsToCopy, "\n")) {
 				lastActionBanners = []string{
-					fmt.Sprintf("%s✓ Copied %d decrypted URLs to Windows Clipboard!%s", Bold+AccentGreen, len(urlsToCopy), Reset),
+					fmt.Sprintf("%s✓ Copied %d decrypted URL(s) from the last batch to Windows Clipboard!%s", Bold+AccentGreen, len(urlsToCopy), Reset),
 				}
 			} else {
 				lastActionBanners = []string{
@@ -5787,6 +6297,7 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 				for _, r := range selectedRows {
 					finalURL := cnlRowURLs[r.Index]
 					decryptedRowURLs[r.Index] = finalURL
+					delete(failedRowMessages, r.Index)
 					extractedForHost = append(extractedForHost, ExtractedURL{r.Filename, finalURL})
 					displayItemsForHost = append(displayItemsForHost, DisplayBatchItem{r.Filename, finalURL, true})
 					allBatchURLsForClipboard = append(allBatchURLsForClipboard, finalURL)
@@ -5850,6 +6361,13 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 						}
 						if linkURL != "" {
 							harvestedLinks = append(harvestedLinks, harvestedItem{row.Index, row.Filename, linkURL})
+						} else {
+							failedRowMessages[row.Index] = "[FAILED - Could not harvest /Link/ URL from row button]"
+							displayItemsForHost = append(displayItemsForHost, DisplayBatchItem{
+								row.Filename,
+								failedRowMessages[row.Index],
+								false,
+							})
 						}
 						renderProgressBarLine(idx+1, len(selectedRows), idx+1)
 					}
@@ -5884,6 +6402,13 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 						if linkURL != "" {
 							harvestedCache[row.Index] = linkURL
 							harvestedLinks = append(harvestedLinks, harvestedItem{row.Index, row.Filename, linkURL})
+						} else {
+							failedRowMessages[row.Index] = "[FAILED - Could not harvest /Link/ URL from row button]"
+							displayItemsForHost = append(displayItemsForHost, DisplayBatchItem{
+								row.Filename,
+								failedRowMessages[row.Index],
+								false,
+							})
 						}
 					}
 				}
@@ -5909,6 +6434,7 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 						break
 					}
 					if cachedFinal, ok := decryptedRowURLs[item.RowIndex]; ok && cachedFinal != "" {
+						delete(failedRowMessages, item.RowIndex)
 						printResolvedItem(i+1, len(harvestedLinks), item.Filename, cachedFinal, true)
 						extractedForHost = append(extractedForHost, ExtractedURL{item.Filename, cachedFinal})
 						displayItemsForHost = append(displayItemsForHost, DisplayBatchItem{item.Filename, cachedFinal, true})
@@ -5938,13 +6464,15 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 					}
 					if finalURL != "" {
 						decryptedRowURLs[item.RowIndex] = finalURL
+						delete(failedRowMessages, item.RowIndex)
 						extractedForHost = append(extractedForHost, ExtractedURL{item.Filename, finalURL})
 						displayItemsForHost = append(displayItemsForHost, DisplayBatchItem{item.Filename, finalURL, true})
 						allBatchURLsForClipboard = append(allBatchURLsForClipboard, finalURL)
 					} else {
+						failedRowMessages[item.RowIndex] = "[TIMEOUT - Failed to resolve within 20s]"
 						displayItemsForHost = append(displayItemsForHost, DisplayBatchItem{
 							item.Filename,
-							"[TIMEOUT - Failed to resolve within 20s]",
+							failedRowMessages[item.RowIndex],
 							false,
 						})
 					}
@@ -6006,6 +6534,16 @@ func processSingleContainer(containerURL string, cfg *AppConfig, session *Sessio
 				lastActionBanners = append(lastActionBanners,
 					fmt.Sprintf("%s✓ Auto-copied %d decrypted URL(s) to Windows Clipboard!%s", Bold+AccentMauve, len(allBatchURLsForClipboard), Reset))
 			}
+		}
+
+		if len(allBatchURLsForClipboard) > 0 {
+			lastActionBanners = append(lastActionBanners,
+				fmt.Sprintf("%s➔ Press%s %s[V]%s %sto view extracted links or%s %s[C]%s %sto copy the %d URL(s) from this batch to Clipboard.%s",
+					TextMuted, Reset,
+					Bold+AccentTeal, Reset,
+					TextMuted, Reset,
+					Bold+AccentLavender, Reset,
+					TextMuted, len(allBatchURLsForClipboard), Reset))
 		}
 
 		if workerHolder.Page != nil {
