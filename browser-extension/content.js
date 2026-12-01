@@ -34,6 +34,7 @@
         instantCnl: true,
         skipOffline: false,
         autoCopy: false,
+        checkForUpdates: true,
         debugMode: false
     };
 
@@ -54,10 +55,6 @@
                     resolve(settings);
                 });
             } else {
-                try {
-                    const raw = localStorage.getItem('fc_settings');
-                    if (raw) settings = { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
-                } catch (e) { }
                 resolve(settings);
             }
         });
@@ -67,9 +64,6 @@
         if (chrome && chrome.storage && chrome.storage.local) {
             chrome.storage.local.set({ fc_settings: settings });
         }
-        try {
-            localStorage.setItem('fc_settings', JSON.stringify(settings));
-        } catch (e) { }
         if (feedbackMsg) {
             showToast('Setting Updated', feedbackMsg, 'success', 5000);
         }
@@ -650,6 +644,25 @@
             background: #334155 !important;
             border-color: #64748b !important;
         }
+        #fc-update-pill {
+            height: 36px;
+            padding: 0 12px;
+            background: rgba(245, 158, 11, 0.15);
+            color: #fbbf24;
+            border: 1px solid #f59e0b;
+            cursor: pointer;
+            font-size: 11.5px;
+            font-weight: 700;
+            text-decoration: none !important;
+            display: none;
+            gap: 5px;
+            box-shadow: 0 0 12px rgba(245, 158, 11, 0.2);
+        }
+        #fc-update-pill:hover {
+            background: rgba(245, 158, 11, 0.28) !important;
+            color: #fde68a !important;
+            border-color: #fbbf24 !important;
+        }
         #fc-debug-copy-btn {
             height: 36px;
             padding: 0 12px;
@@ -705,7 +718,7 @@
         .fc-set-label {
             display: flex;
             flex-direction: column;
-            align-items:start;
+            align-items: start;
             gap: 2px;
         }
         .fc-set-label span {
@@ -1269,6 +1282,14 @@
 
                         <div class="fc-set-row">
                             <div class="fc-set-label">
+                                <span>Check for Updates</span>
+                                <small>Notify when a new release is on GitHub</small>
+                            </div>
+                            <div id="fc-set-updates" class="fc-toggle-switch"></div>
+                        </div>
+
+                        <div class="fc-set-row">
+                            <div class="fc-set-label">
                                 <span>Debug Logging Mode</span>
                                 <small>F12 Console logs + Copy Log button</small>
                             </div>
@@ -1277,6 +1298,7 @@
                     </div>
                 </div>
 
+                <a id="fc-update-pill" target="_blank" rel="noopener noreferrer" class="fc-btn-base" title="New version available! Click to download & replace your extension folder.">★ Update Available ↗</a>
                 <button id="fc-debug-copy-btn" type="button" class="fc-btn-base">📋 Copy Log (0)</button>
                 <button id="fc-retry-all-btn" type="button" class="fc-btn-base">↻ Retry Failed (0)</button>
             </div>
@@ -1296,6 +1318,7 @@
 
         const modeBadge = document.getElementById('fc-mode-badge');
         const retryAllBtn = document.getElementById('fc-retry-all-btn');
+        const updatePill = document.getElementById('fc-update-pill');
         debugCopyBtn = document.getElementById('fc-debug-copy-btn');
 
         const settingsBtn = document.getElementById('fc-settings-btn');
@@ -1305,6 +1328,7 @@
         const setCnl = document.getElementById('fc-set-cnl');
         const setSkipOffline = document.getElementById('fc-set-skip-offline');
         const setAutoCopy = document.getElementById('fc-set-autocopy');
+        const setUpdates = document.getElementById('fc-set-updates');
         const setDebug = document.getElementById('fc-set-debug');
 
         const hostSelect = document.getElementById('fc-host-select');
@@ -1319,7 +1343,11 @@
             setCnl.classList.toggle('on', Boolean(settings.instantCnl));
             setSkipOffline.classList.toggle('on', Boolean(settings.skipOffline));
             setAutoCopy.classList.toggle('on', Boolean(settings.autoCopy));
+            setUpdates.classList.toggle('on', Boolean(settings.checkForUpdates));
             setDebug.classList.toggle('on', Boolean(settings.debugMode));
+            if (!settings.checkForUpdates && updatePill) {
+                updatePill.style.display = 'none';
+            }
             debugCopyBtn.style.display = settings.debugMode ? 'inline-flex' : 'none';
             if (settings.debugMode) {
                 debugCopyBtn.textContent = `📋 Copy Log (${debugEntries.length})`;
@@ -1371,11 +1399,91 @@
             saveSettings(`Auto-Copy Host Links: ${settings.autoCopy ? 'ON' : 'OFF'}`);
         });
 
+        setUpdates.addEventListener('click', () => {
+            settings.checkForUpdates = !settings.checkForUpdates;
+            syncSettingsUI();
+            saveSettings(`Check for Updates: ${settings.checkForUpdates ? 'ON' : 'OFF'}`);
+            if (settings.checkForUpdates) {
+                checkExtensionUpdate(true);
+            }
+        });
+
         setDebug.addEventListener('click', () => {
             settings.debugMode = !settings.debugMode;
             syncSettingsUI();
             saveSettings(`Debug Logging Mode: ${settings.debugMode ? 'ON' : 'OFF'}`);
         });
+
+        function isNewerSemver(localVer, remoteVer) {
+            const parse = (v) => String(v || '').replace(/^v/i, '').split('-')[0].split('.').map(n => parseInt(n, 10) || 0);
+            const [l1 = 0, l2 = 0, l3 = 0] = parse(localVer);
+            const [r1 = 0, r2 = 0, r3 = 0] = parse(remoteVer);
+            if (r1 !== l1) return r1 > l1;
+            if (r2 !== l2) return r2 > l2;
+            return r3 > l3;
+        }
+
+        async function checkExtensionUpdate(forceCheck = false) {
+            if (!settings.checkForUpdates) return;
+            const localVer = (chrome && chrome.runtime && chrome.runtime.getManifest)
+                ? chrome.runtime.getManifest().version
+                : '1.0.0';
+            const CACHE_KEY = 'fc_ext_update_cache';
+            const CACHE_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
+
+            const applyUpdateBanner = (remoteVer, announceToast) => {
+                if (!isNewerSemver(localVer, remoteVer)) return;
+                const releaseUrl = `https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases/tag/ext-v${remoteVer}`;
+                updatePill.href = releaseUrl;
+                updatePill.textContent = `★ Update v${remoteVer} ↗`;
+                updatePill.style.display = 'inline-flex';
+                if (announceToast) {
+                    showToast(
+                        `★ Update Available (v${remoteVer})`,
+                        `Click "★ Update v${remoteVer} ↗" in the toolbar to download and replace your extension folder.`,
+                        'warn',
+                        6000
+                    );
+                }
+            };
+
+            try {
+                if (!forceCheck && chrome && chrome.storage && chrome.storage.local) {
+                    const cached = await new Promise(r => chrome.storage.local.get([CACHE_KEY], r));
+                    const info = cached && cached[CACHE_KEY];
+                    if (info && info.checkedAt && (Date.now() - info.checkedAt < CACHE_TTL_MS)) {
+                        if (info.latestVersion) {
+                            applyUpdateBanner(info.latestVersion, false);
+                        }
+                        return;
+                    }
+                }
+
+                const res = await fetch(
+                    'https://raw.githubusercontent.com/ArvindSaini978/Filecrypt-Decryptor/master/browser-extension/manifest.json',
+                    { cache: 'no-store' }
+                );
+                if (!res.ok) return;
+                const remoteManifest = await res.json();
+                const remoteVer = (remoteManifest && remoteManifest.version) ? String(remoteManifest.version).trim() : '';
+                if (!remoteVer) return;
+
+                if (chrome && chrome.storage && chrome.storage.local) {
+                    chrome.storage.local.set({
+                        [CACHE_KEY]: {
+                            checkedAt: Date.now(),
+                            latestVersion: remoteVer
+                        }
+                    });
+                }
+
+                applyUpdateBanner(remoteVer, true);
+            } catch (e) {
+                dlog('UPDATE_CHK', 'Could not check for extension updates');
+            }
+        }
+
+        checkExtensionUpdate(false);
 
         debugCopyBtn.addEventListener('click', () => {
             copyTextToClipboard(debugEntries.join('\n\n'));
