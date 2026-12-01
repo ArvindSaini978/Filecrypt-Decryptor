@@ -1,13 +1,13 @@
 <div align="center">
   <img src="assets/icon.png" alt="Filecrypt Decryptor Icon" width="110" />
-  <h1>Filecrypt Decryptor — Windows CLI App & Browser Extension</h1>
+  <h1>Filecrypt Decryptor v2.1.0</h1>
   <p>A high-performance, zero-overhead link decrypter and resolver for Filecrypt containers featuring native AES-128-CBC Instant Click'n'Load (CNL) decryption, a zero-flash in-memory resolver, ad/popup blocking, session persistence, selective link extraction, and SHA-256 verified auto-updates.</p>
-  <p>
-    <a href="https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases/latest"><b>⬇ Download Standalone .EXE (v2.1.0)</b></a>
+ <p>
+    <a href="https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases/latest"><b>⬇ Windows .EXE (v2.1.0)</b></a>
     &nbsp;•&nbsp;
     <a href="browser-extension/README.md"><b>🧩 Browser Extension (v1.0.0)</b></a>
     &nbsp;•&nbsp;
-    <a href="https://github.com/ArvindSaini978/Filecrypt-Decryptor/blob/master/filecrypt_decryptor.go"><b>View Source Code</b></a>
+    <a href="https://github.com/ArvindSaini978/Filecrypt-Decryptor/blob/master/filecrypt_decryptor.go"><b>Source Code</b></a>
     &nbsp;•&nbsp;
     <a href="https://github.com/ArvindSaini978/Filecrypt-Decryptor/blob/master/LICENSE"><b>GPL-3.0 License</b></a>
     &nbsp;•&nbsp;
@@ -15,9 +15,13 @@
   </p>
 </div>
 
----
+<br/>
 
-> 💡 **Prefer decrypting directly inside your browser?** Check out the [**Filecrypt Decryptor Browser Extension (`v1.0.0`)**](browser-extension/README.md) for Chrome, Edge, and Brave (with in-page dark UI & screenshots)!
+> 💡 **Prefer decrypting directly inside your browser?**
+> 
+> Check out the [**Filecrypt Decryptor Browser Extension (`v1.0.0`)**](browser-extension/README.md) for Chrome, Edge, and Brave (with in-page dark UI & screenshots)!
+
+---
 
 ## 📸 Screenshots
 
