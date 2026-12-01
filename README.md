@@ -94,6 +94,15 @@ go run filecrypt_decryptor.go
 
 Ensure you have **Go 1.22+** installed:
 
+### Option A: Automated Multi-Arch Build Script ([`build.ps1`](build.ps1))
+Compiles `x64`, `x86`, and `arm64` executables and generates `dist\SHA256SUMS.txt` automatically (the exact script used to produce official GitHub Releases):
+```powershell
+go mod tidy
+go install github.com/tc-hib/go-winres@latest
+.\build.ps1
+```
+
+### Option B: Manual Single-Architecture Build
 **1. Download Dependencies:**
 ```powershell
 go mod tidy
