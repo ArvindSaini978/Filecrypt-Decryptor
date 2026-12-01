@@ -1,0 +1,74 @@
+{
+  "manifest_version": 3,
+  "name": "Filecrypt Decryptor",
+  "short_name": "Filecrypt Decryptor",
+  "version": "1.0.0",
+  "version_name": "1.0.0",
+  "author": "ArvindSaini978",
+  "homepage_url": "https://github.com/ArvindSaini978/Filecrypt-Decryptor",
+  "description": "Instantly decrypts and resolves Filecrypt containers in-page with native AES-128 CNL, parallel link resolution & ad/popup shield.",
+  "minimum_chrome_version": "102",
+  "icons": {
+    "16": "icon/icon_16.png",
+    "32": "icon/icon_32.png",
+    "48": "icon/icon_48.png",
+    "64": "icon/icon_64.png",
+    "128": "icon/icon_128.png"
+  },
+  "action": {
+    "default_title": "Filecrypt Decryptor v1.0.0",
+    "default_icon": {
+      "16": "icon/icon_16.png",
+      "32": "icon/icon_32.png",
+      "48": "icon/icon_48.png",
+      "64": "icon/icon_64.png",
+      "128": "icon/icon_128.png"
+    }
+  },
+  "permissions": [
+    "declarativeNetRequest",
+    "declarativeNetRequestWithHostAccess",
+    "webRequest",
+    "storage",
+    "clipboardWrite"
+  ],
+  "host_permissions": [
+    "*://*.filecrypt.cc/*",
+    "*://*.filecrypt.to/*",
+    "*://*.filecrypt.co/*",
+    "*://*.filecrypt.org/*",
+    "*://*.filecrypt.is/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.filecrypt.cc/*",
+        "*://*.filecrypt.to/*",
+        "*://*.filecrypt.co/*",
+        "*://*.filecrypt.org/*",
+        "*://*.filecrypt.is/*"
+      ],
+      "js": [
+        "page-shield.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "*://*.filecrypt.cc/*",
+        "*://*.filecrypt.to/*",
+        "*://*.filecrypt.co/*",
+        "*://*.filecrypt.org/*",
+        "*://*.filecrypt.is/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_end"
+    }
+  ]
+}
