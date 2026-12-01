@@ -1,9 +1,11 @@
 <div align="center">
   <img src="assets/icon.png" alt="Filecrypt Decryptor Icon" width="110" />
-  <h1>Filecrypt Decryptor v2.1.0</h1>
+  <h1>Filecrypt Decryptor — Windows CLI App & Browser Extension</h1>
   <p>A high-performance, zero-overhead link decrypter and resolver for Filecrypt containers featuring native AES-128-CBC Instant Click'n'Load (CNL) decryption, a zero-flash in-memory resolver, ad/popup blocking, session persistence, selective link extraction, and SHA-256 verified auto-updates.</p>
   <p>
     <a href="https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases/latest"><b>⬇ Download Standalone .EXE (v2.1.0)</b></a>
+    &nbsp;•&nbsp;
+    <a href="browser-extension/README.md"><b>🧩 Browser Extension (v1.0.0)</b></a>
     &nbsp;•&nbsp;
     <a href="https://github.com/ArvindSaini978/Filecrypt-Decryptor/blob/master/filecrypt_decryptor.go"><b>View Source Code</b></a>
     &nbsp;•&nbsp;
@@ -12,6 +14,10 @@
     <a href="https://github.com/ArvindSaini978/Filecrypt-Decryptor/issues"><b>Report Issue</b></a>
   </p>
 </div>
+
+---
+
+> 💡 **Prefer decrypting directly inside your browser?** Check out the [**Filecrypt Decryptor Browser Extension (`v1.0.0`)**](browser-extension/README.md) for Chrome, Edge, and Brave (with in-page dark UI & screenshots)!
 
 ## 📸 Screenshots
 
@@ -59,7 +65,11 @@
 3. Paste any Filecrypt Container URL and press **Enter**!
 > **Note:** Automatically detects installed **Google Chrome**, **Microsoft Edge**, **Brave Browser**, or **Chromium** on your PC. Press **`[S]` (Settings)** inside the app to switch browsers anytime.
 
-### Option 2: Run from Source Code
+### Option 2: Browser Extension (Chromium — Chrome, Edge, Brave)
+Prefer decrypting links directly inside your browser with a dark glassmorphic toolbar?
+- Check out the [**Filecrypt Decryptor Browser Extension (`v1.0.0`)**](browser-extension/README.md) documentation or download it from the [**`ext-v1.0.0` Release Page**](https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases/tag/ext-v1.0.0).
+
+### Option 3: Run CLI App from Source Code
 ```powershell
 git clone https://github.com/ArvindSaini978/Filecrypt-Decryptor.git
 cd Filecrypt-Decryptor

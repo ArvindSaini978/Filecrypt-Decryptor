@@ -5,7 +5,7 @@
   <p>
     <a href="https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases/tag/ext-v1.0.0"><b>⬇ Download Browser Extension (v1.0.0)</b></a>
     &nbsp;•&nbsp;
-    <a href="https://github.com/ArvindSaini978/Filecrypt-Decryptor"><b>🖥 View Standalone Desktop CLI App</b></a>
+    <a href="../README.md"><b>🖥 Standalone Windows CLI App (v2.1.0)</b></a>
     &nbsp;•&nbsp;
     <a href="https://github.com/ArvindSaini978/Filecrypt-Decryptor/blob/master/LICENSE"><b>GPL-3.0 License</b></a>
     &nbsp;•&nbsp;
@@ -13,14 +13,12 @@
   </p>
 </div>
 
----
-
-## 📸 Preview & Screenshots
+## 📸 Screenshots
 
 <div align="center">
-  <img alt="Filecrypt Decryptor Extension Demo" src="../assets/ext_demo.webp" />
+  <img alt="ext_demo" src="../assets/ext_demo.webp" />
   <hr/>
-  <img alt="Filecrypt Decryptor Hero Screenshot" src="../assets/ext_preview_1.png" />
+  <img alt="ext_preview_1" src="../assets/ext_preview_1.png" />
 </div>
 
 ---
@@ -38,53 +36,54 @@
 
 ---
 
-## 🌐 Supported Browsers & Domains
+## ⚡ Manifest V3 Engine Architecture
 
-- **Browsers (Chromium Manifest V3 — v102+):**
-  - Google Chrome
-  - Microsoft Edge
-  - Brave Browser
-  - Chromium / Opera / Vivaldi
-- **Supported Filecrypt Domains:**
-  - `filecrypt.cc` • `filecrypt.to` • `filecrypt.co` • `filecrypt.org` • `filecrypt.is`
+- **🚀 Pure Vanilla JavaScript (~108 KB, Zero Dependencies):** Built with 100% native browser APIs (`crypto.subtle`, `declarativeNetRequest`, `webRequest`, and `chrome.storage.local`) with zero third-party libraries or external network calls.
+- **🔌 Dual-World Content Script Isolation:** Runs `page-shield.js` in the `MAIN` world at `document_start` to intercept `window.open` and freeze ad timers immediately, while `content.js` runs in an isolated world at `document_end` to manage the UI and parallel worker queue safely.
+- **🛡️ Cloudflare Turnstile & Security Check Guard:** Scopes header modification rules strictly to `/Link/` and `/Go/` sub-frames so Cloudflare `/cdn-cgi/` verification challenges pass without interference.
+- **🌐 Broad Chromium & Domain Compatibility:** Works on **Google Chrome**, **Microsoft Edge**, **Brave Browser**, **Chromium**, **Opera**, and **Vivaldi** (v102+) across `filecrypt.cc`, `filecrypt.to`, `filecrypt.co`, `filecrypt.org`, and `filecrypt.is`.
 
----
-
-## 🚀 Installation Guide (Developer Mode / Load Unpacked)
-
-1. **Download or Clone the Extension:**
-   - Download the extension `.zip` from the [**v1.0.0 Release Page**](https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases/tag/ext-v1.0.0) and extract it to a permanent folder on your PC, **or** clone the repository:
-     ```powershell
-     git clone https://github.com/ArvindSaini978/Filecrypt-Decryptor.git
-     ```
-2. **Open Your Browser's Extensions Page:**
-   - **Chrome:** Navigate to `chrome://extensions/`
-   - **Edge:** Navigate to `edge://extensions/`
-   - **Brave:** Navigate to `brave://extensions/`
-3. **Enable Developer Mode:**
-   - Toggle on **Developer mode** (top-right corner in Chrome/Brave, or left sidebar in Edge).
-4. **Load the Extension:**
-   - Click **Load unpacked** and select the **`browser-extension`** folder (the folder containing `manifest.json`).
-5. **Open Any Filecrypt Container:**
-   - Visit any Filecrypt container URL, solve the Captcha if prompted, and the sticky **Filecrypt Decryptor** toolbar will initialize automatically!
+> *Note: Looking for the standalone Windows desktop app with `.txt` file saving? See the [**Go Native CLI App (`v2.1.0`)**](../README.md) in the root repository.*
 
 ---
 
-## 🎛️ Toolbar Controls & Settings
+## 🚀 Quick Start
 
-### Sticky Toolbar Actions
+### Option 1: Install from Release `.zip` (Recommended)
+1. Go to the [**`ext-v1.0.0` Release Page**](https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases/tag/ext-v1.0.0) and download the extension `.zip` archive.
+2. Extract the `.zip` archive to a permanent folder on your PC.
+3. Open your browser's Extensions page (`chrome://extensions/`, `edge://extensions/`, or `brave://extensions/`).
+4. Enable **Developer mode**, click **Load unpacked**, and select the extracted **`browser-extension`** folder (the folder containing `manifest.json`)!
+> **Note:** Keep the extracted folder in a permanent location (such as `Documents` or `AppData`) so the browser can load it on startup.
+
+### Option 2: Install from Source Code (Git Clone)
+```powershell
+git clone https://github.com/ArvindSaini978/Filecrypt-Decryptor.git
+```
+Then open `chrome://extensions/` (or `edge://extensions/` / `brave://extensions/`), enable **Developer mode**, click **Load unpacked**, and select the **`Filecrypt-Decryptor/browser-extension`** folder (the folder containing `manifest.json`).
+
+### Option 3: Standalone Windows Desktop CLI App (`.EXE`)
+Prefer a standalone Windows executable that saves decrypted links directly to `<Container_Title>_<Host>.txt` files on disk?
+- Check out the [**Filecrypt Decryptor Desktop CLI App (`v2.1.0`)**](../README.md) or download **`FilecryptDecryptor-x64.exe`** from the [**Latest CLI Release Page**](https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases/latest).
+
+---
+
+## ⌨️ In-Page Controls & Settings
+
+### Option A: Sticky Toolbar & Row Controls
 
 | Control | Action | Description |
-| :--- | :--- | :--- |
+| :---: | :--- | :--- |
 | **Mode Badge** | **Active Engine Status** | Displays `⚡ Mode: Instant CNL`, `⚡ Mode: Hybrid CNL + Invisible`, or `Mode: Invisible (2x Parallel)` |
-| **`⚙️ Settings`** | **Settings Popover** | Opens the floating configuration menu (saved automatically via `chrome.storage.local`) |
+| **`⚙️ Settings`** | **Open Settings Menu** | Toggles the floating configuration popover (settings persist via `chrome.storage.local`) |
 | **`📋 Copy Log`** | **Copy Debug Trace** | *(Visible when Debug Mode is ON)* Copies sanitized resolution logs to your clipboard |
 | **`↻ Retry Failed`** | **Retry Failed Links** | *(Appears automatically if any links fail)* Re-queues all failed rows for resolution |
-| **Host Dropdown** | **Select Target Scope** | Switch between `All Hosts`, individual host mirrors, or `CDN Pixeldrain` |
-| **`⚡ Decrypt`** | **Decrypt Selected Scope** | Decrypts all links for the selected host (or all hosts). When completed (`✓ Decrypted`), **click & hold for 1.8s** to force manual re-decryption |
+| **Host Dropdown** | **Select Target Scope** | Filter by `All Hosts`, individual host providers, or `CDN Pixeldrain` |
+| **`⚡ Decrypt`** | **Decrypt Selected Scope** | Decrypts all links in the selected scope. When `✓ Decrypted`, **click & hold for 1.8s** to force manual re-decryption |
 | **`📋 Copy Links`** | **Batch Copy URLs** | Copies all decrypted URLs for the currently selected host scope to your clipboard |
+| **Row Click** | **Pin / Highlight Row** | Click anywhere on a table row to pin/highlight it with a gold left accent border |
 
-### Configurable Settings (`⚙️ Settings`)
+### Option B: Configurable Settings (`⚙️ Settings`)
 
 | Setting | Default | Description |
 | :--- | :---: | :--- |
@@ -94,25 +93,6 @@
 | **Skip Offline Links** | **`OFF`** | Skips rows marked with a red offline triangle icon during batch decryption |
 | **Auto-Copy Host Links** | **`OFF`** | Automatically copies decrypted links to your clipboard as soon as a host finishes |
 | **Debug Logging Mode** | **`OFF`** | Prints detailed step-by-step resolution traces in the DevTools Console (`F12`) and enables the `📋 Copy Log` toolbar button |
-
----
-
-## 📁 Directory Structure
-
-```text
-browser-extension/
-├── icon/
-│   ├── icon_16.png
-│   ├── icon_32.png
-│   ├── icon_48.png
-│   ├── icon_64.png
-│   └── icon_128.png
-├── background.js      # MV3 Service Worker: DNR header rules, ad blocking & parallel 302 capture
-├── content.js         # In-page UI engine, WebCrypto AES-128 CNL decryptor & parallel worker queue
-├── page-shield.js     # MAIN-world document_start popup blocker, timer freezer & shadow-DOM cleaner
-├── manifest.json      # Chromium Manifest V3 configuration
-└── README.md          # Browser Extension documentation
-```
 
 ---
 
