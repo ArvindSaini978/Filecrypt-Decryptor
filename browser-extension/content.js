@@ -845,6 +845,80 @@
         .fc-toggle-switch.on::after {
             transform: translateX(18px);
         }
+        .fc-set-footer {
+            margin-top: 10px;
+            padding-top: 10px;
+            border-top: 1px solid rgba(255, 255, 255, 0.08);
+        }
+        #fc-restore-defaults-btn {
+            position: relative !important;
+            overflow: hidden !important;
+            width: 100% !important;
+            height: 32px !important;
+            padding: 0 12px !important;
+            font-size: 11.5px !important;
+            font-weight: 600 !important;
+            border-radius: 6px !important;
+            transition: background-color 0.55s cubic-bezier(0.4, 0, 0.2, 1),
+                        border-color 0.55s cubic-bezier(0.4, 0, 0.2, 1),
+                        color 0.55s ease,
+                        box-shadow 0.55s ease !important;
+        }
+        #fc-restore-defaults-btn.state-default {
+            background: rgba(30, 41, 59, 0.65) !important;
+            color: #94a3b8 !important;
+            border: 1px solid rgba(71, 85, 105, 0.75) !important;
+            cursor: default !important;
+            filter: none !important;
+            transform: none !important;
+            box-shadow: none !important;
+        }
+        #fc-restore-defaults-btn.state-restored {
+            background: #16a34a !important;
+            color: #ffffff !important;
+            border: 1px solid #22c55e !important;
+            box-shadow: 0 0 14px rgba(34, 197, 94, 0.45) !important;
+            cursor: default !important;
+            filter: none !important;
+            transform: none !important;
+        }
+        #fc-restore-defaults-btn.state-modified {
+            background: #131c2e !important;
+            color: #cbd5e1 !important;
+            border: 1px solid #334155 !important;
+            cursor: pointer !important;
+        }
+        #fc-restore-defaults-btn.state-modified:hover {
+            background: #1e293b !important;
+            border-color: #6366f1 !important;
+            color: #ffffff !important;
+        }
+        #fc-restore-defaults-btn.state-modified.is-holding {
+            color: #ffffff !important;
+            border-color: #818cf8 !important;
+            text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65) !important;
+        }
+        #fc-restore-hold-fill {
+            position: absolute !important;
+            left: 0 !important;
+            top: 0 !important;
+            bottom: 0 !important;
+            width: 100% !important;
+            background: linear-gradient(90deg, #4f46e5, #6366f1) !important;
+            transform-origin: left center !important;
+            transform: scaleX(0) !important;
+            z-index: 1 !important;
+            pointer-events: none !important;
+        }
+        #fc-restore-label {
+            position: relative !important;
+            z-index: 2 !important;
+            pointer-events: none !important;
+            color: inherit !important;
+            font-size: 11.5px !important;
+            font-weight: 700 !important;
+            white-space: nowrap !important;
+        }
 
         /* =====================================================================
            UNIFIED TOAST NOTIFICATION & CAPTCHA OVERLAY (MATCHING DESIGN!)
@@ -1380,6 +1454,13 @@
                             </div>
                             <div id="fc-set-debug" class="fc-toggle-switch"></div>
                         </div>
+
+                        <div class="fc-set-footer">
+                            <button id="fc-restore-defaults-btn" type="button" class="fc-btn-base state-default">
+                                <div id="fc-restore-hold-fill"></div>
+                                <div id="fc-restore-label">✓ Default Settings Active</div>
+                            </button>
+                        </div>
                     </div>
                 </div>
 
@@ -1415,12 +1496,26 @@
         const setAutoCopy = document.getElementById('fc-set-autocopy');
         const setUpdates = document.getElementById('fc-set-updates');
         const setDebug = document.getElementById('fc-set-debug');
+        const restoreDefaultsBtn = document.getElementById('fc-restore-defaults-btn');
+        const restoreHoldFill = document.getElementById('fc-restore-hold-fill');
+        const restoreLabel = document.getElementById('fc-restore-label');
 
         const hostSelect = document.getElementById('fc-host-select');
         const decryptBtn = document.getElementById('fc-decrypt-btn');
         const decryptHoldFill = document.getElementById('fc-decrypt-hold-fill');
         const decryptLabel = document.getElementById('fc-decrypt-label');
         const copyBtn = document.getElementById('fc-copy-btn');
+
+        let isHoldingRestore = false;
+        let restoreHoldStart = 0;
+        let restoreHoldAnim = null;
+        let restoreHoldTriggered = false;
+        let restoreFeedbackLockUntil = 0;
+
+        function setRestoreBarScale(ratio) {
+            const clamped = Math.max(0, Math.min(1, ratio));
+            restoreHoldFill.style.setProperty('transform', `scaleX(${clamped})`, 'important');
+        }
 
         function syncSettingsUI() {
             setConcurrency.value = String(settings.concurrency || 2);
@@ -1436,6 +1531,32 @@
             debugCopyBtn.style.display = settings.debugMode ? 'inline-flex' : 'none';
             if (settings.debugMode) {
                 debugCopyBtn.textContent = `📋 Copy Log (${debugEntries.length})`;
+            }
+
+            if (!isHoldingRestore && restoreDefaultsBtn) {
+                setRestoreBarScale(0);
+                restoreDefaultsBtn.classList.remove('is-holding');
+                const isModified = hasSettingsDiff(settings, DEFAULT_SETTINGS);
+                if (isModified) {
+                    restoreFeedbackLockUntil = 0;
+                    restoreDefaultsBtn.disabled = false;
+                    restoreDefaultsBtn.className = 'fc-btn-base state-modified';
+                    restoreDefaultsBtn.dataset.state = 'modified';
+                    restoreLabel.textContent = '↺ Restore Default Settings';
+                    restoreDefaultsBtn.title = 'Click & hold for 2 seconds to restore default settings';
+                } else if (Date.now() < restoreFeedbackLockUntil) {
+                    restoreDefaultsBtn.disabled = true;
+                    restoreDefaultsBtn.className = 'fc-btn-base state-restored';
+                    restoreDefaultsBtn.dataset.state = 'default';
+                    restoreLabel.textContent = '✓ Defaults Restored!';
+                    restoreDefaultsBtn.title = 'Default settings have been restored';
+                } else {
+                    restoreDefaultsBtn.disabled = true;
+                    restoreDefaultsBtn.className = 'fc-btn-base state-default';
+                    restoreDefaultsBtn.dataset.state = 'default';
+                    restoreLabel.textContent = '✓ Default Settings Active';
+                    restoreDefaultsBtn.title = 'All settings are currently at their recommended defaults';
+                }
             }
         }
         syncSettingsUI();
@@ -1467,6 +1588,7 @@
 
         setConcurrency.addEventListener('change', () => {
             settings.concurrency = Math.min(4, Math.max(1, parseInt(setConcurrency.value, 10) || 2));
+            syncSettingsUI();
             saveSettings(`Concurrency set to ${settings.concurrency}x`);
             updateModeBadgeAndControls();
         });
@@ -1509,6 +1631,98 @@
             settings.debugMode = !settings.debugMode;
             syncSettingsUI();
             saveSettings(`Debug Logging Mode: ${settings.debugMode ? 'ON' : 'OFF'}`);
+        });
+
+        const RESTORE_HOLD_MS = 1800;
+
+        function cancelHoldRestore(wasShortClick = false) {
+            if (restoreHoldAnim) {
+                cancelAnimationFrame(restoreHoldAnim);
+                restoreHoldAnim = null;
+            }
+            if (isHoldingRestore) {
+                isHoldingRestore = false;
+                restoreDefaultsBtn.classList.remove('is-holding');
+                setRestoreBarScale(0);
+                syncSettingsUI();
+                if (wasShortClick && !restoreHoldTriggered) {
+                    showToast(
+                        'Hold to Restore Defaults',
+                        'Click and hold "↺ Restore Default Settings" for 2 seconds to reset all settings.',
+                        'warn',
+                        5000
+                    );
+                }
+            }
+        }
+
+        function tickRestoreHold() {
+            if (!isHoldingRestore) return;
+            const elapsed = performance.now() - restoreHoldStart;
+            const ratio = Math.min(1, elapsed / RESTORE_HOLD_MS);
+            setRestoreBarScale(ratio);
+
+            if (ratio >= 1) {
+                restoreHoldTriggered = true;
+                isHoldingRestore = false;
+                restoreDefaultsBtn.classList.remove('is-holding');
+                setRestoreBarScale(0);
+
+                const prevSettings = { ...settings };
+                settings = normalizeSettings(DEFAULT_SETTINGS);
+                restoreFeedbackLockUntil = Date.now() + 1600;
+                syncSettingsUI();
+                saveSettings();
+
+                setTimeout(() => {
+                    restoreFeedbackLockUntil = 0;
+                    syncSettingsUI();
+                }, 1600);
+
+                if (prevSettings.instantCnl !== settings.instantCnl) {
+                    handleCnlToggleChange();
+                } else if (prevSettings.concurrency !== settings.concurrency) {
+                    updateModeBadgeAndControls();
+                }
+                if (!prevSettings.checkForUpdates && settings.checkForUpdates) {
+                    checkExtensionUpdate(false);
+                }
+
+                showToast(
+                    'Default Settings Restored',
+                    'All decryptor settings have been reset to their recommended defaults.',
+                    'success',
+                    5000
+                );
+                return;
+            }
+            restoreHoldAnim = requestAnimationFrame(tickRestoreHold);
+        }
+
+        restoreDefaultsBtn.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0) return;
+            if (restoreDefaultsBtn.dataset.state === 'modified') {
+                isHoldingRestore = true;
+                restoreHoldTriggered = false;
+                restoreHoldStart = performance.now();
+                restoreDefaultsBtn.classList.add('is-holding');
+                restoreLabel.textContent = 'Hold to Restore Defaults...';
+                setRestoreBarScale(0.02);
+                restoreHoldAnim = requestAnimationFrame(tickRestoreHold);
+            }
+        });
+
+        restoreDefaultsBtn.addEventListener('pointerup', () => {
+            if (isHoldingRestore) {
+                const elapsed = performance.now() - restoreHoldStart;
+                cancelHoldRestore(elapsed < RESTORE_HOLD_MS);
+            }
+        });
+
+        restoreDefaultsBtn.addEventListener('pointerleave', () => {
+            if (isHoldingRestore) {
+                cancelHoldRestore(false);
+            }
         });
 
         function isNewerSemver(localVer, remoteVer) {
