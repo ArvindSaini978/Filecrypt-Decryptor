@@ -1,0 +1,1127 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Filecrypt Decryptor</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            user-select: none;
+        }
+
+        :root {
+            color-scheme: dark;
+        }
+
+        html,
+        body {
+            width: 385px;
+            height: 520px;
+            overflow: hidden;
+            background-color: #101926;
+            color: #e6eef8;
+            font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            font-size: 13px;
+            -webkit-font-smoothing: antialiased;
+            text-rendering: optimizeLegibility;
+        }
+
+        body {
+            padding: 0;
+            margin: 0;
+            display: flex;
+        }
+
+        button,
+        select {
+            font-family: inherit;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        /* =========================================================================
+       EDGE-TO-EDGE APP SHELL
+       ========================================================================= */
+        .app {
+            width: 100%;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            background: linear-gradient(160deg, #142030 0%, #0e1724 100%);
+        }
+
+        /* =========================================================================
+       TOP HEADER BAR
+       ========================================================================= */
+        .topbar {
+            flex: none;
+            display: flex;
+            align-items: center;
+            gap: 11px;
+            height: 58px;
+            padding: 0 15px;
+            border-bottom: 1px solid rgba(148, 181, 211, 0.1);
+            background: rgba(7, 13, 22, 0.48);
+        }
+
+        .logo {
+            position: relative;
+            flex: none;
+            width: 32px;
+            height: 32px;
+            display: grid;
+            place-items: center;
+            border-radius: 7px;
+        }
+
+        .logo img {
+            width: 32px;
+            height: 32px;
+            border-radius: 7px;
+            display: block;
+            filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.45));
+            transition: filter 0.2s ease, opacity 0.2s ease;
+        }
+
+        .logo.off img {
+            filter: grayscale(100%) opacity(0.65);
+        }
+
+        .brand {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .brand h1 {
+            margin: 0 0 2px;
+            font-size: 15px;
+            font-weight: 700;
+            letter-spacing: 0.1px;
+            color: #f8fafc;
+        }
+
+        .status {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            color: #94a3b8;
+            font-size: 11.5px;
+            font-weight: 500;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .status-dot {
+            flex: none;
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: #22c55e;
+            box-shadow: 0 0 6px rgba(34, 197, 94, 0.8);
+            transition: background-color 0.2s ease, box-shadow 0.2s ease;
+        }
+
+        .status-dot.paused {
+            background: #f59e0b;
+            box-shadow: 0 0 6px rgba(245, 158, 11, 0.8);
+        }
+
+        .status-dot.off {
+            background: #64748b;
+            box-shadow: none;
+        }
+
+        .version {
+            position: relative;
+            flex: none;
+            padding: 4px 8.5px;
+            border: 1px solid rgba(56, 189, 248, 0.3);
+            border-radius: 6px;
+            background: rgba(15, 25, 40, 0.5);
+            color: #38bdf8;
+            font-size: 11px;
+            font-weight: 600;
+            font-variant-numeric: tabular-nums;
+            transition: border-color 0.2s ease, color 0.2s ease;
+        }
+
+        .version.has-update {
+            cursor: pointer;
+            border-color: rgba(245, 158, 11, 0.55);
+            color: #fbbf24;
+        }
+
+        .version.has-update::after {
+            content: "";
+            position: absolute;
+            top: -3px;
+            right: -3px;
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: #f59e0b;
+            box-shadow: 0 0 7px #f59e0b;
+        }
+
+        /* =========================================================================
+       SCROLLABLE CONTENT AREA
+       ========================================================================= */
+        .content {
+            flex: 1;
+            min-height: 0;
+            overflow-y: auto;
+            overflow-x: hidden;
+            padding: 12px 14px;
+            scrollbar-width: thin;
+            scrollbar-color: #3b4d63 #111b29;
+        }
+
+        .content::-webkit-scrollbar {
+            width: 6px;
+        }
+
+        .content::-webkit-scrollbar-track {
+            background: #111b29;
+        }
+
+        .content::-webkit-scrollbar-thumb {
+            border-radius: 6px;
+            background: #3b4d63;
+        }
+
+        .tab-view {
+            display: none;
+            animation: fadeView 0.14s ease-out;
+        }
+
+        .tab-view.active {
+            display: block;
+        }
+
+        @keyframes fadeView {
+            from {
+                opacity: 0;
+                transform: translateY(2px);
+            }
+
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        /* =========================================================================
+       CARDS & SECTIONS
+       ========================================================================= */
+        .section-title {
+            margin: 0 2px 8px;
+            color: #6e849c;
+            font-size: 10px;
+            font-weight: 600;
+            letter-spacing: 0.05em;
+            text-transform: uppercase;
+        }
+
+        .section-block {
+            margin-bottom: 20px;
+        }
+
+        .section-block:last-child {
+            margin-bottom: 0;
+        }
+
+        .control-card,
+        .profile-card,
+        .settings-card,
+        .about-card {
+            border: 1px solid rgba(148, 176, 205, 0.15);
+            border-radius: 10px;
+            background: rgba(17, 27, 43, 0.78);
+            box-shadow: inset 0 1px rgba(255, 255, 255, 0.02);
+        }
+
+        .control-card {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 13px 14px;
+            transition: border-color 0.2s ease, background 0.2s ease, opacity 0.2s ease;
+        }
+
+        .master-card {
+            border-color: rgba(148, 176, 205, 0.18);
+            background: rgba(17, 27, 43, 0.82);
+        }
+
+        .master-card:has(#pop-toggle-global.on) {
+            border-color: rgba(19, 185, 135, 0.38);
+            background: linear-gradient(110deg, rgba(6, 95, 78, 0.28), rgba(17, 30, 44, 0.65));
+        }
+
+        .page-card:has(#pop-toggle-target.on) {
+            border-color: rgba(56, 189, 248, 0.3);
+        }
+
+        .page-card.disabled-row {
+            opacity: 0.5;
+            pointer-events: none;
+        }
+
+        .control-copy {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .control-heading {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin: 0 0 3px;
+            font-size: 13.5px;
+            font-weight: 600;
+            color: #f1f5f9;
+        }
+
+        .master-card .control-heading {
+            font-size: 14.5px;
+            font-weight: 700;
+            color: #ffffff;
+        }
+
+        .control-heading svg {
+            flex: none;
+            width: 15px;
+            height: 15px;
+            stroke: currentColor;
+            stroke-width: 2;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+            fill: none;
+        }
+
+        .master-card .control-heading svg {
+            width: 16px;
+            height: 16px;
+            color: #fbbf24;
+        }
+
+        .page-card .control-heading svg {
+            color: #94a3b8;
+        }
+
+        .page-card:has(#pop-toggle-target.on) .control-heading svg {
+            color: #38bdf8;
+        }
+
+        .container-badge {
+            display: none;
+            font-size: 11px;
+            font-weight: 600;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            padding: 1px 6px;
+            border-radius: 5px;
+            background: rgba(56, 189, 248, 0.14);
+            border: 1px solid rgba(56, 189, 248, 0.35);
+            color: #38bdf8;
+            max-width: 130px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .control-description {
+            margin: 0;
+            color: #94a3b8;
+            font-size: 11.5px;
+            font-weight: 400;
+            line-height: 1.35;
+        }
+
+        /* =========================================================================
+       TOGGLE SWITCHES
+       ========================================================================= */
+        .fc-toggle-switch {
+            position: relative;
+            flex: none;
+            width: 42px;
+            height: 23px;
+            padding: 0;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 23px;
+            background: #334155;
+            cursor: pointer;
+            transition: background-color 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+        }
+
+        .fc-toggle-switch::before {
+            content: "";
+            position: absolute;
+            top: 2px;
+            left: 2px;
+            width: 17px;
+            height: 17px;
+            border-radius: 50%;
+            background: #ffffff;
+            box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+            transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+
+        .fc-toggle-switch.on {
+            background: #13b987;
+            border-color: rgba(52, 211, 153, 0.35);
+            box-shadow: 0 0 10px rgba(19, 185, 135, 0.22);
+        }
+
+        .fc-toggle-switch.on::before {
+            transform: translateX(19px);
+        }
+
+        /* Master Switch */
+        #pop-toggle-global {
+            width: 50px;
+            height: 27px;
+        }
+
+        #pop-toggle-global::before {
+            width: 21px;
+            height: 21px;
+            top: 2px;
+            left: 2px;
+        }
+
+        #pop-toggle-global.on::before {
+            transform: translateX(23px);
+        }
+
+        /* Page Control Switch */
+        #pop-toggle-target {
+            width: 40px;
+            height: 22px;
+        }
+
+        #pop-toggle-target::before {
+            width: 16px;
+            height: 16px;
+            top: 2px;
+            left: 2px;
+        }
+
+        #pop-toggle-target.on::before {
+            transform: translateX(18px);
+        }
+
+        /* =========================================================================
+       ACTIVE PROFILE CARD
+       ========================================================================= */
+        .profile-card {
+            padding: 11px;
+        }
+
+        .profile-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 8px;
+            margin-bottom: 9px;
+        }
+
+        .profile-stat {
+            min-width: 0;
+            padding: 9px 11px;
+            border: 1px solid rgba(148, 176, 205, 0.12);
+            border-radius: 8px;
+            background: rgba(9, 16, 28, 0.5);
+        }
+
+        .stat-label {
+            display: block;
+            margin-bottom: 3px;
+            color: #8fa3b8;
+            font-size: 11px;
+            font-weight: 500;
+        }
+
+        .stat-value {
+            display: block;
+            overflow: hidden;
+            color: #38bdf8;
+            font-size: 12.5px;
+            font-weight: 700;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .settings-shortcut {
+            width: 100%;
+            height: 34px;
+            padding: 0 11px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            border: 1px solid rgba(148, 176, 205, 0.18);
+            border-radius: 7px;
+            background: rgba(51, 65, 85, 0.35);
+            color: #d6e4f2;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+        }
+
+        .settings-shortcut:hover {
+            background: rgba(71, 85, 105, 0.5);
+            border-color: rgba(56, 189, 248, 0.4);
+            color: #ffffff;
+        }
+
+        .settings-shortcut svg {
+            width: 14px;
+            height: 14px;
+            stroke: currentColor;
+            stroke-width: 2;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+            fill: none;
+            flex: none;
+        }
+
+        .settings-shortcut .arrow {
+            margin-left: auto;
+            opacity: 0.75;
+        }
+
+        /* =========================================================================
+       SETTINGS VIEW
+       ========================================================================= */
+        .settings-card {
+            padding: 2px 13px;
+        }
+
+        .setting-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 8.5px 0;
+            border-bottom: 1px solid rgba(148, 176, 205, 0.1);
+        }
+
+        .setting-row:last-child {
+            border-bottom: 0;
+        }
+
+        .setting-copy {
+            min-width: 0;
+            flex: 1;
+        }
+
+        .setting-copy h3 {
+            margin: 0 0 2px;
+            font-size: 13px;
+            font-weight: 600;
+            letter-spacing: 0;
+            color: #f1f5f9;
+        }
+
+        .setting-copy p {
+            margin: 0;
+            color: #94a3b8;
+            font-size: 11px;
+            font-weight: 400;
+            line-height: 1.35;
+        }
+
+        .setting-select {
+            flex: none;
+            height: 30px;
+            padding: 0 8px;
+            border: 1px solid rgba(148, 176, 205, 0.25);
+            border-radius: 6px;
+            background: #1a273b;
+            color: #f1f5f9;
+            font-size: 11.5px;
+            font-weight: 600;
+            cursor: pointer;
+            outline: none;
+        }
+
+        .setting-select:hover {
+            border-color: rgba(56, 189, 248, 0.5);
+        }
+
+        /* Hold-to-Restore Button */
+        #pop-restore-btn {
+            position: relative;
+            overflow: hidden;
+            width: 100%;
+            height: 34px;
+            margin-top: 10px;
+            padding: 0 12px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border: 1px solid rgba(148, 176, 205, 0.18);
+            border-radius: 8px;
+            background: rgba(51, 65, 85, 0.3);
+            color: #cbd5e1;
+            font-size: 12px;
+            font-weight: 600;
+            transition: background-color 0.25s ease, border-color 0.25s ease, color 0.25s ease, box-shadow 0.25s ease;
+        }
+
+        #pop-restore-btn.state-default {
+            background: rgba(30, 41, 59, 0.45);
+            color: #7e93ab;
+            border-color: rgba(148, 176, 205, 0.12);
+            cursor: default;
+        }
+
+        #pop-restore-btn.state-restored {
+            background: #13b987;
+            color: #ffffff;
+            border-color: #34d399;
+            box-shadow: 0 0 12px rgba(19, 185, 135, 0.35);
+            cursor: default;
+        }
+
+        #pop-restore-btn.state-modified {
+            background: rgba(51, 65, 85, 0.45);
+            color: #e2e8f0;
+            border-color: rgba(148, 176, 205, 0.28);
+            cursor: pointer;
+        }
+
+        #pop-restore-btn.state-modified:hover {
+            background: rgba(71, 85, 105, 0.55);
+            border-color: rgba(56, 189, 248, 0.45);
+            color: #ffffff;
+        }
+
+        #pop-restore-btn.state-modified.is-holding {
+            color: #ffffff;
+            border-color: #38bdf8;
+            text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+        }
+
+        #pop-restore-fill {
+            position: absolute;
+            left: 0;
+            top: 0;
+            bottom: 0;
+            width: 100%;
+            background: linear-gradient(90deg, #0284c7, #38bdf8);
+            transform-origin: left center;
+            transform: scaleX(0);
+            z-index: 1;
+            pointer-events: none;
+        }
+
+        #pop-restore-label {
+            position: relative;
+            z-index: 2;
+            pointer-events: none;
+        }
+
+        /* =========================================================================
+       ABOUT VIEW & UPDATE AVAILABLE BANNER
+       ========================================================================= */
+        .about-card {
+            margin-bottom: 10px;
+            padding: 10px 14px;
+        }
+
+        .about-card:last-child {
+            margin-bottom: 0;
+        }
+
+        .about-hero {
+            text-align: center;
+            padding: 14px 14px;
+        }
+
+        .about-logo {
+            width: 46px;
+            height: 46px;
+            margin: 0 auto 8px;
+            display: block;
+            filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.5));
+        }
+
+        .about-hero h2 {
+            margin: 0 0 3px;
+            font-size: 16px;
+            font-weight: 700;
+            color: #f8fafc;
+        }
+
+        .about-version {
+            margin: 0 0 8px;
+            color: #38bdf8;
+            font-size: 12px;
+            font-weight: 600;
+        }
+
+        .update-banner {
+            display: none;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            margin: 0 auto 10px;
+            padding: 6px 11px;
+            border-radius: 7px;
+            background: rgba(245, 158, 11, 0.14);
+            border: 1px solid rgba(245, 158, 11, 0.48);
+            color: #fbbf24;
+            font-size: 11.5px;
+            font-weight: 700;
+            text-decoration: none;
+            box-shadow: 0 0 12px rgba(245, 158, 11, 0.15);
+            transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+        }
+
+        .update-banner.visible {
+            display: inline-flex;
+        }
+
+        .update-banner:hover {
+            background: rgba(245, 158, 11, 0.24);
+            border-color: #fbbf24;
+            color: #fde68a;
+        }
+
+        .about-description {
+            margin: 0;
+            color: #c4d2e3;
+            font-size: 12px;
+            font-weight: 400;
+            line-height: 1.46;
+        }
+
+        .detail-row,
+        .resource-link {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            min-height: 33px;
+            border-bottom: 1px solid rgba(148, 176, 205, 0.1);
+            font-size: 12.5px;
+        }
+
+        .detail-row:last-child,
+        .resource-link:last-child {
+            border-bottom: 0;
+        }
+
+        .detail-row span {
+            color: #94a3b8;
+            font-weight: 500;
+        }
+
+        .detail-row strong {
+            text-align: right;
+            font-weight: 600;
+            color: #f8fafc;
+        }
+
+        .author-link {
+            color: #f8fafc;
+            font-weight: 600;
+            text-decoration: none;
+            transition: color 0.15s ease;
+        }
+
+        .author-link:hover {
+            color: #38bdf8;
+            text-decoration: underline;
+        }
+
+        .resource-link {
+            color: #e6eef8;
+            font-size: 12.5px;
+            font-weight: 600;
+            text-decoration: none;
+            transition: color 0.15s ease;
+        }
+
+        .resource-link:hover {
+            color: #38bdf8;
+        }
+
+        .resource-link svg {
+            width: 14px;
+            height: 14px;
+            stroke: currentColor;
+            stroke-width: 2;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+            fill: none;
+            flex: none;
+            opacity: 0.85;
+        }
+
+        /* =========================================================================
+       BOTTOM NAVIGATION BAR (WITH UPDATE DOT ON ABOUT TAB)
+       ========================================================================= */
+        .bottom-nav {
+            flex: none;
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            height: 52px;
+            border-top: 1px solid rgba(148, 176, 205, 0.12);
+            background: rgba(7, 13, 22, 0.72);
+        }
+
+        .nav-tab {
+            position: relative;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 3px;
+            padding: 4px;
+            border: 0;
+            background: transparent;
+            color: #8fa3b8;
+            font-size: 11px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: color 0.16s ease, background-color 0.16s ease;
+        }
+
+        .nav-tab:hover {
+            color: #e2e8f0;
+            background: rgba(255, 255, 255, 0.03);
+        }
+
+        .nav-icon-wrap {
+            position: relative;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .nav-tab svg {
+            width: 17px;
+            height: 17px;
+            stroke: currentColor;
+            stroke-width: 2;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+            fill: none;
+        }
+
+        .nav-dot {
+            display: none;
+            position: absolute;
+            top: -2px;
+            right: -5px;
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: #f59e0b;
+            box-shadow: 0 0 7px #f59e0b;
+        }
+
+        .nav-dot.visible {
+            display: block;
+        }
+
+        .nav-tab.active {
+            color: #38bdf8;
+            background: rgba(56, 189, 248, 0.09);
+        }
+
+        .nav-tab.active::before {
+            content: "";
+            position: absolute;
+            top: 0;
+            left: 24%;
+            right: 24%;
+            height: 2.5px;
+            border-radius: 0 0 3px 3px;
+            background: #38bdf8;
+            box-shadow: 0 0 8px #38bdf8;
+        }
+    </style>
+</head>
+
+<body>
+    <main id="filecrypt-app" class="app">
+        <!-- TOP HEADER -->
+        <header class="topbar">
+            <div id="pop-header-logo" class="logo">
+                <img src="icon/icon_32.png" alt="Filecrypt Decryptor">
+            </div>
+            <div class="brand">
+                <h1 id="pop-app-title">Filecrypt Decryptor</h1>
+                <div class="status">
+                    <span id="pop-status-dot" class="status-dot"></span>
+                    <span id="pop-status-text">Checking tab...</span>
+                </div>
+            </div>
+            <span id="pop-ver-pill" class="version">v1.0.0</span>
+        </header>
+
+        <!-- MAIN CONTENT VIEWPORT -->
+        <div id="pop-main-content" class="content">
+
+            <!-- TAB 1: HOME -->
+            <section id="view-home" class="tab-view active" aria-label="Home controls">
+                <div class="section-block">
+                    <h2 class="section-title">Master Power Switch</h2>
+                    <div class="control-card master-card">
+                        <div class="control-copy">
+                            <h3 class="control-heading">
+                                <!-- Lucide: zap -->
+                                <svg viewBox="0 0 24 24">
+                                    <path
+                                        d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z" />
+                                </svg>
+                                <span>Enable Extension</span>
+                            </h3>
+                            <p class="control-description">Master switch across all Filecrypt tabs</p>
+                        </div>
+                        <div id="pop-toggle-global" class="fc-toggle-switch on" role="switch"
+                            aria-label="Enable extension" title="Toggle extension across all tabs"></div>
+                    </div>
+                </div>
+
+                <div class="section-block">
+                    <h2 class="section-title">Current Page Control</h2>
+                    <div id="pop-target-row" class="control-card page-card">
+                        <div class="control-copy">
+                            <h3 class="control-heading">
+                                <!-- Dynamic Lucide icon (file-text / folder / shield) -->
+                                <svg id="pop-target-icon" viewBox="0 0 24 24">
+                                    <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+                                    <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+                                    <path d="M10 9H8" />
+                                    <path d="M16 13H8" />
+                                    <path d="M16 17H8" />
+                                </svg>
+                                <span id="pop-target-title">Current Tab</span>
+                                <span id="pop-container-badge" class="container-badge"></span>
+                            </h3>
+                            <p id="pop-target-sub" class="control-description">Open a Filecrypt container to toggle
+                                per-page</p>
+                        </div>
+                        <div id="pop-toggle-target" class="fc-toggle-switch on" role="switch"
+                            aria-label="Enable current tab" title="Toggle extension on current container/tab"></div>
+                    </div>
+                </div>
+
+                <div class="section-block">
+                    <h2 class="section-title">Active Profile</h2>
+                    <div class="profile-card">
+                        <div class="profile-grid">
+                            <div class="profile-stat">
+                                <span class="stat-label">Decryption Mode</span>
+                                <strong id="pop-sum-mode" class="stat-value">CNL + Invisible</strong>
+                            </div>
+                            <div class="profile-stat">
+                                <span class="stat-label">Parallel Workers</span>
+                                <strong id="pop-sum-conc" class="stat-value">2x (Default)</strong>
+                            </div>
+                        </div>
+                        <button id="pop-jump-settings" class="settings-shortcut" type="button">
+                            <!-- Lucide: settings -->
+                            <svg viewBox="0 0 24 24">
+                                <path
+                                    d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+                                <circle cx="12" cy="12" r="3" />
+                            </svg>
+                            <span>Customize Decryptor Settings</span>
+                            <!-- Lucide: chevron-right -->
+                            <svg class="arrow" viewBox="0 0 24 24">
+                                <path d="m9 18 6-6-6-6" />
+                            </svg>
+                        </button>
+                    </div>
+                </div>
+            </section>
+
+            <!-- TAB 2: SETTINGS -->
+            <section id="view-settings" class="tab-view" aria-label="Settings">
+                <div class="settings-card">
+                    <div class="setting-row">
+                        <div class="setting-copy">
+                            <h3>Concurrency (Max 4)</h3>
+                            <p>Default 2x to avoid rate limits</p>
+                        </div>
+                        <select id="pop-set-concurrency" class="setting-select" aria-label="Concurrency">
+                            <option value="1">1x (Safe)</option>
+                            <option value="2">2x (Default)</option>
+                            <option value="3">3x (Fast)</option>
+                            <option value="4">4x (Max)</option>
+                        </select>
+                    </div>
+
+                    <div class="setting-row">
+                        <div class="setting-copy">
+                            <h3>Auto-Decrypt on Select</h3>
+                            <p>Decrypt when you pick a host in dropdown</p>
+                        </div>
+                        <div id="pop-set-autoselect" class="fc-toggle-switch" role="switch"
+                            aria-label="Auto-decrypt on select"></div>
+                    </div>
+
+                    <div class="setting-row">
+                        <div class="setting-copy">
+                            <h3>Instant CNL Decryption</h3>
+                            <p>AES-128 Click'n'Load when available</p>
+                        </div>
+                        <div id="pop-set-cnl" class="fc-toggle-switch" role="switch"
+                            aria-label="Instant CNL decryption"></div>
+                    </div>
+
+                    <div class="setting-row">
+                        <div class="setting-copy">
+                            <h3>Skip Offline Links</h3>
+                            <p>Skip rows with red triangle icon</p>
+                        </div>
+                        <div id="pop-set-skip-offline" class="fc-toggle-switch" role="switch"
+                            aria-label="Skip offline links"></div>
+                    </div>
+
+                    <div class="setting-row">
+                        <div class="setting-copy">
+                            <h3>Auto-Copy Host Links</h3>
+                            <p>Copy to clipboard when host finishes</p>
+                        </div>
+                        <div id="pop-set-autocopy" class="fc-toggle-switch" role="switch"
+                            aria-label="Auto-copy host links"></div>
+                    </div>
+
+                    <div class="setting-row">
+                        <div class="setting-copy">
+                            <h3>Check for Updates</h3>
+                            <p>Notify when a new release is on GitHub</p>
+                        </div>
+                        <div id="pop-set-updates" class="fc-toggle-switch" role="switch" aria-label="Check for updates">
+                        </div>
+                    </div>
+
+                    <div class="setting-row">
+                        <div class="setting-copy">
+                            <h3>Debug Logging Mode</h3>
+                            <p>F12 Console logs + Copy Log button</p>
+                        </div>
+                        <div id="pop-set-debug" class="fc-toggle-switch" role="switch" aria-label="Debug logging mode">
+                        </div>
+                    </div>
+                </div>
+
+                <button id="pop-restore-btn" type="button" class="state-default">
+                    <div id="pop-restore-fill"></div>
+                    <span id="pop-restore-label">✓ Default Settings Active</span>
+                </button>
+            </section>
+
+            <!-- TAB 3: ABOUT -->
+            <section id="view-about" class="tab-view" aria-label="About">
+                <div class="about-card about-hero">
+                    <img src="icon/icon_48.png" alt="Filecrypt Decryptor" class="about-logo">
+                    <h2 id="pop-about-name">Filecrypt Decryptor</h2>
+                    <p id="pop-about-ver" class="about-version">Version 1.0.0 · GPL-3.0</p>
+                    <a id="pop-update-banner" class="update-banner"
+                        href="https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases" target="_blank"
+                        rel="noopener noreferrer">
+                        <span id="pop-update-text">★ Update Available ↗</span>
+                    </a>
+                    <p id="pop-about-desc" class="about-description">
+                        Instantly decrypts and resolves Filecrypt containers in-page with native AES-128 CNL, parallel
+                        link resolution &amp; ad/popup shield.
+                    </p>
+                </div>
+
+                <div class="about-card">
+                    <div class="detail-row">
+                        <span>Author</span>
+                        <a id="pop-about-author" class="author-link" href="https://github.com/ArvindSaini978"
+                            target="_blank" rel="noopener noreferrer">ArvindSaini978</a>
+                    </div>
+                    <div class="detail-row">
+                        <span>Engine</span>
+                        <strong>AES-128 CNL + DNR Shield</strong>
+                    </div>
+                </div>
+
+                <div class="about-card">
+                    <a id="pop-link-repo" class="resource-link"
+                        href="https://github.com/ArvindSaini978/Filecrypt-Decryptor" target="_blank"
+                        rel="noopener noreferrer">
+                        <span>🐙 GitHub Repository</span>
+                        <svg viewBox="0 0 24 24">
+                            <path d="M7 7h10v10" />
+                            <path d="M7 17 17 7" />
+                        </svg>
+                    </a>
+                    <a id="pop-link-issues" class="resource-link"
+                        href="https://github.com/ArvindSaini978/Filecrypt-Decryptor/issues" target="_blank"
+                        rel="noopener noreferrer">
+                        <span>🛠️ Report a Bug / Request Feature</span>
+                        <svg viewBox="0 0 24 24">
+                            <path d="M7 7h10v10" />
+                            <path d="M7 17 17 7" />
+                        </svg>
+                    </a>
+                    <a id="pop-link-releases" class="resource-link"
+                        href="https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases/tag/ext-v1.0.0"
+                        target="_blank" rel="noopener noreferrer">
+                        <span id="pop-link-releases-label">🏷️ View Release &amp; Changelog (v1.0.0)</span>
+                        <svg viewBox="0 0 24 24">
+                            <path d="M7 7h10v10" />
+                            <path d="M7 17 17 7" />
+                        </svg>
+                    </a>
+                </div>
+            </section>
+
+        </div>
+
+        <!-- BOTTOM NAVIGATION BAR -->
+        <nav class="bottom-nav" aria-label="Main navigation">
+            <button type="button" class="nav-tab active" data-tab="home">
+                <!-- Lucide: house -->
+                <svg viewBox="0 0 24 24">
+                    <path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" />
+                    <path
+                        d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                </svg>
+                <span>Home</span>
+            </button>
+            <button type="button" class="nav-tab" data-tab="settings">
+                <!-- Lucide: settings -->
+                <svg viewBox="0 0 24 24">
+                    <path
+                        d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+                    <circle cx="12" cy="12" r="3" />
+                </svg>
+                <span>Settings</span>
+            </button>
+            <button type="button" class="nav-tab" data-tab="about">
+                <span class="nav-icon-wrap">
+                    <!-- Lucide: info -->
+                    <svg viewBox="0 0 24 24">
+                        <circle cx="12" cy="12" r="10" />
+                        <path d="M12 16v-4" />
+                        <path d="M12 8h.01" />
+                    </svg>
+                    <span id="pop-about-nav-dot" class="nav-dot"></span>
+                </span>
+                <span>About</span>
+            </button>
+        </nav>
+    </main>
+
+    <script src="popup.js"></script>
+</body>
+
+</html>

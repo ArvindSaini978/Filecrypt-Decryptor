@@ -54,8 +54,6 @@
         } catch (e) { }
     }
 
-    setShieldActive(true);
-
     const DEFAULT_SETTINGS = {
         concurrency: 2,            // Default 2x (Max 4x) to avoid rate limits
         autoDecryptOnSelect: true, // Auto-decrypt when user selects a host from dropdown
@@ -740,15 +738,26 @@
             box-sizing: border-box !important;
             margin: 15px 0 12px 0 !important;
             padding: 10px 14px !important;
-            background: rgba(11, 15, 23, 0.55) !important;
-            backdrop-filter: blur(12px) !important;
-            -webkit-backdrop-filter: blur(12px) !important;
-            border: 1px solid rgba(255, 255, 255, 0.08) !important;
+            background: transparent !important;
+            border: none !important;
             border-radius: 8px !important;
             box-shadow: 0 4px 20px rgba(0, 0, 0, 0.45) !important;
             font-family: system-ui, -apple-system, sans-serif !important;
             flex-wrap: wrap !important;
             gap: 10px !important;
+        }
+        #fc-native-toolbar::before {
+            content: '' !important;
+            position: absolute !important;
+            inset: 0 !important;
+            border-radius: inherit !important;
+            background: rgba(11, 15, 23, 0.55) !important;
+            backdrop-filter: blur(12px) !important;
+            -webkit-backdrop-filter: blur(12px) !important;
+            border: 1px solid rgba(255, 255, 255, 0.08) !important;
+            box-sizing: border-box !important;
+            z-index: -1 !important;
+            pointer-events: none !important;
         }
         #fc-retry-all-btn {
             height: 36px;
@@ -936,11 +945,13 @@
             top: calc(100% + 8px);
             left: 0;
             width: 300px;
-            background: #0f172a;
-            border: 1px solid rgba(255, 255, 255, 0.14);
+            background: rgba(11, 15, 23, 0.55) !important;
+            backdrop-filter: blur(12px) !important;
+            -webkit-backdrop-filter: blur(12px) !important;
+            border: 1px solid rgba(255, 255, 255, 0.12) !important;
             border-radius: 10px;
             padding: 14px;
-            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.75);
+            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.75) !important;
             z-index: 100000;
             font-family: system-ui, -apple-system, sans-serif;
             color: #f1f5f9;
@@ -1639,6 +1650,13 @@
         const staleToolbar = document.getElementById('fc-native-toolbar');
         if (staleToolbar) staleToolbar.remove();
 
+        let extVersion = '1.0.0';
+        try {
+            if (isExtensionContextValid() && chrome.runtime.getManifest) {
+                extVersion = chrome.runtime.getManifest().version || '1.0.0';
+            }
+        } catch (e) { }
+
         const toolbar = document.createElement('div');
         toolbar.id = 'fc-native-toolbar';
         toolbar.innerHTML = `
@@ -1650,7 +1668,7 @@
                     <div id="fc-settings-popover">
                         <div class="fc-set-header">
                             <span>⚡ Decryptor Settings</span>
-                            <small style="color:#94a3b8;font-weight:500;">v1.0.0</small>
+                            <small style="color:#94a3b8;font-weight:500;">v${extVersion}</small>
                         </div>
 
                         <div class="fc-set-row">
@@ -1826,8 +1844,10 @@
             syncSettingsUI();
             if (prevSettings.instantCnl !== nextSettings.instantCnl) {
                 handleCnlToggleChange();
-            } else if (prevSettings.concurrency !== nextSettings.concurrency) {
+            }
+            if (prevSettings.concurrency !== nextSettings.concurrency) {
                 updateModeBadgeAndControls();
+                spawnWorkersIfNeeded();
             }
             if (!prevSettings.checkForUpdates && nextSettings.checkForUpdates) {
                 checkExtensionUpdate(false);
@@ -1852,6 +1872,7 @@
             syncSettingsUI();
             saveSettings(`Concurrency set to ${settings.concurrency}x`);
             updateModeBadgeAndControls();
+            spawnWorkersIfNeeded();
         });
 
         setAutoSelect.addEventListener('click', () => {
@@ -1946,8 +1967,10 @@
 
                 if (prevSettings.instantCnl !== settings.instantCnl) {
                     handleCnlToggleChange();
-                } else if (prevSettings.concurrency !== settings.concurrency) {
+                }
+                if (prevSettings.concurrency !== settings.concurrency) {
                     updateModeBadgeAndControls();
+                    spawnWorkersIfNeeded();
                 }
                 if (!prevSettings.checkForUpdates && settings.checkForUpdates) {
                     checkExtensionUpdate(false);
@@ -2418,12 +2441,26 @@
         const globalQueue = [];
         let activeWorkers = 0;
 
+        function spawnWorkersIfNeeded() {
+            if (isTornDown || globalQueue.length === 0) return;
+            const maxWorkers = Math.max(1, Math.min(4, parseInt(settings.concurrency, 10) || 2));
+            const targetTotalWorkers = Math.min(maxWorkers, globalQueue.length + activeWorkers);
+            const workersToSpawn = targetTotalWorkers - activeWorkers;
+            for (let i = 0; i < workersToSpawn; i++) {
+                queueWorker();
+            }
+        }
+
         async function queueWorker() {
             activeWorkers++;
             while (globalQueue.length > 0 && !isTornDown) {
+                const maxWorkers = Math.max(1, Math.min(4, parseInt(settings.concurrency, 10) || 2));
+                if (activeWorkers > maxWorkers) break;
                 const task = globalQueue.shift();
                 await processTask(task);
                 if (isTornDown) break;
+                const nextMax = Math.max(1, Math.min(4, parseInt(settings.concurrency, 10) || 2));
+                if (activeWorkers > nextMax) break;
                 if (globalQueue.length > 0) {
                     await new Promise(r => setTimeout(r, 60));
                 }
@@ -3122,8 +3159,42 @@
         startDecryptionSuite();
     }
 
-    function mountWhenReady() {
+    function checkTabPowerAllowed() {
+        return new Promise((resolve) => {
+            if (isTornDown || !isExtensionContextValid()) {
+                resolve(false);
+                return;
+            }
+            try {
+                chrome.runtime.sendMessage(
+                    { type: 'CHECK_TAB_POWER', url: window.location.href },
+                    (res) => {
+                        try {
+                            if (chrome.runtime && chrome.runtime.lastError) {
+                                resolve(true);
+                                return;
+                            }
+                            resolve(!res || res.enabled !== false);
+                        } catch {
+                            resolve(true);
+                        }
+                    }
+                );
+            } catch {
+                resolve(true);
+            }
+        });
+    }
+
+    async function mountWhenReady() {
         if (isTornDown || !isExtensionContextValid()) return;
+        const allowed = await checkTabPowerAllowed();
+        if (isTornDown || !isExtensionContextValid()) return;
+        if (!allowed) {
+            teardownDecryptor();
+            return;
+        }
+        setShieldActive(true);
         const staleStyle = document.getElementById('fc-decryptor-styles');
         if (staleStyle) staleStyle.remove();
         const styleTarget = document.head || document.documentElement;

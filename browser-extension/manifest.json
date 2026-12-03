@@ -17,6 +17,7 @@
   },
   "action": {
     "default_title": "Filecrypt Decryptor v1.0.0",
+    "default_popup": "popup.html",
     "default_icon": {
       "16": "icon/icon_16.png",
       "32": "icon/icon_32.png",

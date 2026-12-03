@@ -21,6 +21,11 @@ const RULE_ID_BASE_UNFRAME = 900;
 const AD_RULE_BASE_ID = 910;
 const JOB_RULE_BASE_ID = 2000;
 
+const POWER_STORAGE_KEY = 'fc_power_state';
+const SESSION_DISABLED_TABS_KEY = 'fc_disabled_tabs';
+const CONTAINER_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days auto-prune
+const MAX_DISABLED_CONTAINERS = 200;
+
 const FILECRYPT_URL_PATTERNS = [
   '*://*.filecrypt.cc/*',
   '*://*.filecrypt.to/*',
@@ -28,6 +33,22 @@ const FILECRYPT_URL_PATTERNS = [
   '*://*.filecrypt.org/*',
   '*://*.filecrypt.is/*'
 ];
+
+const FILECRYPT_DOMAINS = [
+  'filecrypt.cc',
+  'filecrypt.to',
+  'filecrypt.co',
+  'filecrypt.org',
+  'filecrypt.is'
+];
+
+const ACTIVE_ICON_PATHS = {
+  16: 'icon/icon_16.png',
+  32: 'icon/icon_32.png',
+  48: 'icon/icon_48.png',
+  64: 'icon/icon_64.png',
+  128: 'icon/icon_128.png'
+};
 
 const AD_KEYWORDS = [
   'popads',
@@ -46,18 +67,19 @@ const AD_KEYWORDS = [
 ];
 
 const activeJobs = new Map();
+const injectingTabs = new Map();
 let ruleSlotCounter = 0;
-
-const FILECRYPT_DOMAINS = [
-  'filecrypt.cc',
-  'filecrypt.to',
-  'filecrypt.co',
-  'filecrypt.org',
-  'filecrypt.is'
-];
-
-const injectingTabs = new Set();
 let baseRulesPromise = null;
+let powerStateLoadedPromise = null;
+let powerOpChain = Promise.resolve();
+let cachedGrayIcons = null;
+
+// Authoritative in-memory power state
+let powerState = {
+  globalEnabled: true,
+  disabledContainers: {} // { "container:9cf7caae36": { ts: number, id: "9CF7CAAE36" } }
+};
+const disabledTabIds = new Set();
 
 function nextJobRuleId() {
   const usedRuleIds = new Set();
@@ -75,34 +97,277 @@ function nextJobRuleId() {
   return JOB_RULE_BASE_ID + ruleSlotCounter;
 }
 
-function isInjectableFilecryptUrl(url) {
-  if (!url || typeof url !== 'string') return false;
+function parseFilecryptUrlInfo(url) {
+  const info = {
+    isFilecrypt: false,
+    isCloudflare: false,
+    isInjectable: false,
+    isContainer: false,
+    containerKey: null,
+    containerId: null
+  };
+  if (!url || typeof url !== 'string') return info;
   try {
     const u = new URL(url);
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
-    if (u.search.includes('__cf_chl_') || u.pathname.startsWith('/cdn-cgi/')) {
-      return false;
-    }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return info;
     const host = u.hostname.toLowerCase();
-    return FILECRYPT_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
+    const isFc = FILECRYPT_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
+    if (!isFc) return info;
+
+    info.isFilecrypt = true;
+    info.isCloudflare = u.search.includes('__cf_chl_') || u.pathname.startsWith('/cdn-cgi/');
+    info.isInjectable = !info.isCloudflare;
+
+    const cleanPath = u.pathname.replace(/\/+$/, '');
+    const m = cleanPath.match(/^\/container\/([a-z0-9_-]+?)(?:\.html)?$/i);
+    if (m && m[1]) {
+      const rawId = m[1];
+      info.isContainer = true;
+      info.containerKey = `container:${rawId.toLowerCase()}`;
+      info.containerId = rawId.toUpperCase();
+    }
+    return info;
   } catch {
-    return false;
+    return info;
   }
 }
 
+function isInjectableFilecryptUrl(url) {
+  return parseFilecryptUrlInfo(url).isInjectable;
+}
+
+function normalizePowerState(raw) {
+  const now = Date.now();
+  const globalEnabled =
+    raw && typeof raw === 'object' && typeof raw.globalEnabled === 'boolean'
+      ? raw.globalEnabled
+      : true;
+
+  const rawMap =
+    raw && typeof raw === 'object' && raw.disabledContainers && typeof raw.disabledContainers === 'object'
+      ? raw.disabledContainers
+      : {};
+
+  const entries = [];
+  for (const [key, val] of Object.entries(rawMap)) {
+    if (!key || !key.startsWith('container:')) continue;
+    const ts = val && typeof val === 'object' && Number.isFinite(val.ts) ? val.ts : Number(val) || now;
+    if (now - ts > CONTAINER_TTL_MS) continue;
+    const fallbackId = key.slice('container:'.length).toUpperCase();
+    const id = val && typeof val === 'object' && typeof val.id === 'string' ? val.id : fallbackId;
+    entries.push([key, { ts, id }]);
+  }
+
+  entries.sort((a, b) => b[1].ts - a[1].ts);
+  const pruned = Object.fromEntries(entries.slice(0, MAX_DISABLED_CONTAINERS));
+
+  return {
+    globalEnabled,
+    disabledContainers: pruned
+  };
+}
+
+async function ensurePowerStateLoaded() {
+  if (powerStateLoadedPromise) return powerStateLoadedPromise;
+
+  powerStateLoadedPromise = (async () => {
+    try {
+      const localRes = await chrome.storage.local.get([POWER_STORAGE_KEY]);
+      powerState = normalizePowerState(localRes && localRes[POWER_STORAGE_KEY]);
+    } catch {
+      powerState = normalizePowerState(null);
+    }
+
+    try {
+      if (chrome.storage && chrome.storage.session) {
+        const sessRes = await chrome.storage.session.get([SESSION_DISABLED_TABS_KEY]);
+        const arr = sessRes && Array.isArray(sessRes[SESSION_DISABLED_TABS_KEY])
+          ? sessRes[SESSION_DISABLED_TABS_KEY]
+          : [];
+        disabledTabIds.clear();
+        for (const id of arr) {
+          if (Number.isInteger(id) && id >= 0) disabledTabIds.add(id);
+        }
+      }
+    } catch { }
+  })();
+
+  return powerStateLoadedPromise;
+}
+
+function isSamePowerState(a, b) {
+  if (!a || !b) return false;
+  if (Boolean(a.globalEnabled) !== Boolean(b.globalEnabled)) return false;
+  const aKeys = Object.keys(a.disabledContainers || {});
+  const bKeys = Object.keys(b.disabledContainers || {});
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every((k) => Boolean(b.disabledContainers && b.disabledContainers[k]));
+}
+
+async function persistPowerState() {
+  try {
+    await chrome.storage.local.set({ [POWER_STORAGE_KEY]: powerState });
+  } catch { }
+}
+
+async function persistDisabledTabsSession() {
+  try {
+    if (chrome.storage && chrome.storage.session) {
+      await chrome.storage.session.set({
+        [SESSION_DISABLED_TABS_KEY]: Array.from(disabledTabIds)
+      });
+    }
+  } catch { }
+}
+
+function isTargetPaused(tabId, tabUrl) {
+  const info = parseFilecryptUrlInfo(tabUrl);
+  if (info.isContainer && info.containerKey) {
+    return Boolean(powerState.disabledContainers[info.containerKey]);
+  }
+  if (Number.isInteger(tabId) && tabId >= 0 && disabledTabIds.has(tabId)) {
+    return true;
+  }
+  return false;
+}
+
+function isEffectiveTabEnabled(tabId, tabUrl) {
+  if (!powerState.globalEnabled) return false;
+  return !isTargetPaused(tabId, tabUrl);
+}
+
+// Generate dynamic grayscale + 72% opacity ImageData via OffscreenCanvas (clean disabled look without bulky OFF badge)
+async function getGrayIconImageData() {
+  if (cachedGrayIcons) return cachedGrayIcons;
+  try {
+    const sizes = [16, 32, 48];
+    const result = {};
+    for (const size of sizes) {
+      const res = await fetch(chrome.runtime.getURL(`icon/icon_${size}.png`));
+      const blob = await res.blob();
+      const bmp = await createImageBitmap(blob);
+      const canvas = new OffscreenCanvas(size, size);
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(bmp, 0, 0, size, size);
+      const imgData = ctx.getImageData(0, 0, size, size);
+      const d = imgData.data;
+      for (let i = 0; i < d.length; i += 4) {
+        const lum = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+        d[i] = lum;
+        d[i + 1] = lum;
+        d[i + 2] = lum;
+        d[i + 3] = Math.round(d[i + 3] * 0.72);
+      }
+      result[size] = imgData;
+    }
+    cachedGrayIcons = result;
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+async function applyActionVisuals(targetTabId, isEnabled, reasonText) {
+  const tabTarget = Number.isInteger(targetTabId) && targetTabId >= 0 ? { tabId: targetTabId } : {};
+  try {
+    await chrome.action.setBadgeText({ ...tabTarget, text: '' });
+    if (isEnabled) {
+      await chrome.action.setIcon({ ...tabTarget, path: ACTIVE_ICON_PATHS });
+      await chrome.action.setTitle({
+        ...tabTarget,
+        title: 'Filecrypt Decryptor — Active'
+      });
+    } else {
+      const grayData = await getGrayIconImageData();
+      if (grayData) {
+        await chrome.action.setIcon({ ...tabTarget, imageData: grayData });
+      }
+      await chrome.action.setTitle({
+        ...tabTarget,
+        title: reasonText || 'Filecrypt Decryptor — Paused'
+      });
+    }
+  } catch {
+    // Tab may have closed before action icon update completed
+  }
+}
+
+async function updateActionIconForTab(tabId, tabUrl) {
+  await ensurePowerStateLoaded();
+  if (!Number.isInteger(tabId) || tabId < 0) return;
+
+  if (!powerState.globalEnabled) {
+    await applyActionVisuals(tabId, false, 'Filecrypt Decryptor — Disabled (All Tabs)');
+    return;
+  }
+
+  const info = parseFilecryptUrlInfo(tabUrl);
+  if (!info.isFilecrypt) {
+    // Non-Filecrypt tab while globally ON: show active icon
+    await applyActionVisuals(tabId, true);
+    return;
+  }
+
+  const enabled = isEffectiveTabEnabled(tabId, tabUrl);
+  const pauseLabel = info.isContainer
+    ? `Filecrypt Decryptor — Paused on Container ${info.containerId}`
+    : 'Filecrypt Decryptor — Paused on This Tab';
+  await applyActionVisuals(tabId, enabled, pauseLabel);
+}
+
+async function syncAllTabActionIcons() {
+  await ensurePowerStateLoaded();
+  // Set global default icon for any newly opened / non-Filecrypt tabs
+  await applyActionVisuals(
+    null,
+    powerState.globalEnabled,
+    'Filecrypt Decryptor — Disabled (All Tabs)'
+  );
+
+  try {
+    const fcTabs = await chrome.tabs.query({ url: FILECRYPT_URL_PATTERNS });
+    await Promise.allSettled(
+      fcTabs
+        .filter((t) => t && Number.isInteger(t.id))
+        .map((t) => updateActionIconForTab(t.id, t.url))
+    );
+  } catch { }
+
+  try {
+    const activeTabs = await chrome.tabs.query({ active: true });
+    await Promise.allSettled(
+      activeTabs
+        .filter((t) => t && Number.isInteger(t.id))
+        .map((t) => updateActionIconForTab(t.id, t.url))
+    );
+  } catch { }
+}
+
 async function ensureBaseAndAdRules(forceRebuild = false) {
+  await ensurePowerStateLoaded();
+
+  const expectedIds = [
+    RULE_ID_BASE_UNFRAME,
+    ...AD_KEYWORDS.map((_, idx) => AD_RULE_BASE_ID + idx)
+  ];
+
+  // When globally disabled, remove base & ad DNR rules so global OFF truly pauses everything
+  if (!powerState.globalEnabled) {
+    baseRulesPromise = null;
+    try {
+      await chrome.declarativeNetRequest.updateSessionRules({
+        removeRuleIds: expectedIds
+      });
+    } catch { }
+    return;
+  }
+
   if (baseRulesPromise && !forceRebuild) {
     return baseRulesPromise;
   }
 
   const run = (async () => {
     try {
-      const expectedIds = [
-        RULE_ID_BASE_UNFRAME,
-        ...AD_KEYWORDS.map((_, idx) => AD_RULE_BASE_ID + idx)
-      ];
-
-      // Avoid tearing down & re-adding live DNR rules on every 30s MV3 SW wake
       if (!forceRebuild) {
         const existingRules = await chrome.declarativeNetRequest.getSessionRules();
         const existingIdSet = new Set(existingRules.map((r) => r.id));
@@ -161,51 +426,86 @@ async function ensureBaseAndAdRules(forceRebuild = false) {
   return run;
 }
 
-async function injectIntoTab(tabId, tabUrl) {
-  if (!Number.isInteger(tabId) || tabId < 0 || injectingTabs.has(tabId)) return;
-  if (tabUrl && !isInjectableFilecryptUrl(tabUrl)) return;
-
-  injectingTabs.add(tabId);
+async function deactivateTab(tabId) {
+  if (!Number.isInteger(tabId) || tabId < 0) return;
+  cleanupJobsForTab(tabId);
   try {
-    // Ping first: if an active content.js is already mounted (e.g., SW woke from idle), skip
-    try {
-      const pong = await chrome.tabs.sendMessage(tabId, { type: 'FC_PING' });
-      if (pong && pong.ok && pong.active) {
-        return;
-      }
-    } catch {
-      // No active receiver in this tab — proceed with live injection
-    }
-
-    await chrome.scripting.executeScript({
-      target: { tabId },
-      files: ['page-shield.js'],
-      world: 'MAIN'
-    });
-
-    await chrome.scripting.executeScript({
-      target: { tabId },
-      files: ['content.js'],
-      world: 'ISOLATED'
-    });
-  } catch {
-    // Tab closed, navigated away, discarded, or restricted
-  } finally {
-    injectingTabs.delete(tabId);
-  }
+    await chrome.tabs.sendMessage(tabId, { type: 'FC_DEACTIVATE' });
+  } catch { }
 }
 
-async function injectIntoExistingTabs() {
+async function injectIntoTab(tabId, tabUrl) {
+  await ensurePowerStateLoaded();
+  if (!Number.isInteger(tabId) || tabId < 0) return;
+  if (injectingTabs.has(tabId)) {
+    try { await injectingTabs.get(tabId); } catch { }
+  }
+  if (tabUrl && !isInjectableFilecryptUrl(tabUrl)) return;
+  if (!isEffectiveTabEnabled(tabId, tabUrl)) return;
+
+  const runPromise = (async () => {
+    try {
+      try {
+        const pong = await chrome.tabs.sendMessage(tabId, { type: 'FC_PING' });
+        if (pong && pong.ok && pong.active) {
+          return;
+        }
+      } catch { }
+
+      if (!isEffectiveTabEnabled(tabId, tabUrl)) return;
+
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        files: ['page-shield.js'],
+        world: 'MAIN'
+      });
+
+      if (!isEffectiveTabEnabled(tabId, tabUrl)) return;
+
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        files: ['content.js'],
+        world: 'ISOLATED'
+      });
+    } catch {
+      // Tab closed, navigated away, discarded, or restricted
+    } finally {
+      injectingTabs.delete(tabId);
+    }
+  })();
+
+  injectingTabs.set(tabId, runPromise);
+  return runPromise;
+}
+
+async function reconcileAllFilecryptTabs() {
+  await ensurePowerStateLoaded();
+  await ensureBaseAndAdRules(false);
+  await syncAllTabActionIcons();
+
   try {
     const tabs = await chrome.tabs.query({ url: FILECRYPT_URL_PATTERNS });
     await Promise.allSettled(
       tabs
-        .filter((tab) => tab && Number.isInteger(tab.id) && !tab.discarded && isInjectableFilecryptUrl(tab.url))
-        .map((tab) => injectIntoTab(tab.id, tab.url))
+        .filter((tab) => tab && Number.isInteger(tab.id) && !tab.discarded)
+        .map(async (tab) => {
+          const enabled = isEffectiveTabEnabled(tab.id, tab.url);
+          if (enabled && isInjectableFilecryptUrl(tab.url)) {
+            await injectIntoTab(tab.id, tab.url);
+          } else if (!enabled) {
+            await deactivateTab(tab.id);
+          }
+        })
     );
   } catch (err) {
-    console.error('[FC-BG] Existing tab injection error:', err);
+    console.error('[FC-BG] Tab reconciliation error:', err);
   }
+}
+
+function enqueuePowerOp(asyncFn) {
+  const next = powerOpChain.then(asyncFn, asyncFn);
+  powerOpChain = next.catch(() => { });
+  return next;
 }
 
 function cleanupJobsForTab(targetTabId) {
@@ -233,33 +533,81 @@ function cleanupJobsForTab(targetTabId) {
 }
 
 async function bootBackground(forceRebuildRules = false) {
+  await ensurePowerStateLoaded();
   await ensureBaseAndAdRules(forceRebuildRules);
-  await injectIntoExistingTabs();
+  await reconcileAllFilecryptTabs();
 }
 
 bootBackground(false);
 chrome.runtime.onStartup.addListener(() => bootBackground(false));
 chrome.runtime.onInstalled.addListener(() => bootBackground(true));
 
-// Catch BFCache restores of Filecrypt tabs opened while the extension was OFF
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (changeInfo.status !== 'complete') return;
-  if (!tab || tab.discarded || !isInjectableFilecryptUrl(tab.url)) return;
-  injectIntoTab(tabId, tab.url);
+// Handle storage wipes (Ctrl+Shift+Del) or external power state changes
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName !== 'local' || !changes || !(POWER_STORAGE_KEY in changes)) return;
+  enqueuePowerOp(async () => {
+    await ensurePowerStateLoaded();
+    const rawNew = changes[POWER_STORAGE_KEY].newValue;
+    const nextState = normalizePowerState(rawNew);
+    if (rawNew !== undefined && isSamePowerState(powerState, nextState)) {
+      return;
+    }
+    powerState = nextState;
+    if (rawNew === undefined) {
+      await persistPowerState();
+    }
+    await reconcileAllFilecryptTabs();
+  });
+});
+
+// Keep toolbar icon & BFCache tabs synced on tab navigation / URL updates
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+  if (!tab) return;
+  await ensurePowerStateLoaded();
+  const info = parseFilecryptUrlInfo(tab.url);
+
+  // If a tab had a non-container pause and navigated off Filecrypt entirely, clear its tab pause
+  if (changeInfo.url && !info.isFilecrypt && disabledTabIds.has(tabId)) {
+    disabledTabIds.delete(tabId);
+    persistDisabledTabsSession();
+  }
+
+  if (changeInfo.url || changeInfo.status === 'complete') {
+    updateActionIconForTab(tabId, tab.url);
+  }
+
+  if (changeInfo.status === 'complete' && !tab.discarded && info.isInjectable) {
+    if (isEffectiveTabEnabled(tabId, tab.url)) {
+      injectIntoTab(tabId, tab.url);
+    } else {
+      deactivateTab(tabId);
+    }
+  }
+});
+
+// Update toolbar icon whenever user switches active tab
+chrome.tabs.onActivated.addListener(async (activeInfo) => {
+  if (!activeInfo || !Number.isInteger(activeInfo.tabId)) return;
+  try {
+    const tab = await chrome.tabs.get(activeInfo.tabId);
+    await updateActionIconForTab(activeInfo.tabId, tab ? tab.url : null);
+  } catch { }
 });
 
 // Lifecycle port for instant disable detection in open tabs
 chrome.runtime.onConnect.addListener((port) => {
   if (port && port.name === 'fc-lifecycle') {
-    port.onDisconnect.addListener(() => {
-      // Passive; active job cleanup happens on CANCEL_TAB_JOBS or tabs.onRemoved
-    });
+    port.onDisconnect.addListener(() => { });
   }
 });
 
-// Clean up any orphaned jobs & DNR rules when a tab closes mid-decryption
+// Clean up orphaned jobs, DNR rules & session tab pauses when a tab closes
 chrome.tabs.onRemoved.addListener((closedTabId) => {
   cleanupJobsForTab(closedTabId);
+  if (disabledTabIds.has(closedTabId)) {
+    disabledTabIds.delete(closedTabId);
+    persistDisabledTabsSession();
+  }
 });
 
 function isExternalHostUrl(candidate) {
@@ -382,14 +730,125 @@ chrome.webRequest.onHeadersReceived.addListener(
   ['responseHeaders', 'extraHeaders']
 );
 
+async function buildPopupStateSnapshot(reqTabId) {
+  await ensurePowerStateLoaded();
+  let tab = null;
+  if (Number.isInteger(reqTabId) && reqTabId >= 0) {
+    try {
+      tab = await chrome.tabs.get(reqTabId);
+    } catch { }
+  }
+  if (!tab) {
+    try {
+      const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      tab = activeTab || null;
+    } catch { }
+  }
+
+  const tabId = tab && Number.isInteger(tab.id) ? tab.id : -1;
+  const tabUrl = tab && typeof tab.url === 'string' ? tab.url : '';
+  const info = parseFilecryptUrlInfo(tabUrl);
+  const targetPaused = info.isFilecrypt ? isTargetPaused(tabId, tabUrl) : false;
+  const effectiveEnabled = info.isFilecrypt ? (powerState.globalEnabled && !targetPaused) : false;
+
+  return {
+    ok: true,
+    globalEnabled: powerState.globalEnabled,
+    tabId,
+    isFilecrypt: info.isFilecrypt,
+    isCloudflare: info.isCloudflare,
+    isContainer: info.isContainer,
+    containerKey: info.containerKey,
+    containerId: info.containerId,
+    targetEnabled: !targetPaused,
+    effectiveEnabled
+  };
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  const tabId = sender && sender.tab ? sender.tab.id : -1;
+  const senderTabId = sender && sender.tab && Number.isInteger(sender.tab.id) ? sender.tab.id : -1;
+  const senderUrl = (msg && msg.url) || (sender && sender.tab && sender.tab.url) || '';
+
+  if (msg && msg.type === 'CHECK_TAB_POWER') {
+    ensurePowerStateLoaded()
+      .then(async () => {
+        const enabled = isEffectiveTabEnabled(senderTabId, senderUrl);
+        await updateActionIconForTab(senderTabId, senderUrl);
+        sendResponse({
+          ok: true,
+          enabled,
+          globalEnabled: powerState.globalEnabled
+        });
+      })
+      .catch(() => sendResponse({ ok: true, enabled: true, globalEnabled: true }));
+    return true;
+  }
+
+  if (msg && msg.type === 'GET_POPUP_STATE') {
+    buildPopupStateSnapshot(msg.tabId)
+      .then((snap) => sendResponse(snap))
+      .catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+
+  if (msg && msg.type === 'SET_GLOBAL_POWER') {
+    enqueuePowerOp(async () => {
+      await ensurePowerStateLoaded();
+      powerState.globalEnabled = Boolean(msg.enabled);
+      await persistPowerState();
+      await reconcileAllFilecryptTabs();
+      return buildPopupStateSnapshot(msg.tabId);
+    })
+      .then((snap) => sendResponse(snap))
+      .catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+
+  if (msg && msg.type === 'SET_TARGET_POWER') {
+    enqueuePowerOp(async () => {
+      await ensurePowerStateLoaded();
+      const targetEnabled = Boolean(msg.enabled);
+      const targetTabId = Number.isInteger(msg.tabId) ? msg.tabId : -1;
+      let tab = null;
+      if (targetTabId >= 0) {
+        try { tab = await chrome.tabs.get(targetTabId); } catch { }
+      }
+      const tabUrl = (tab && tab.url) || msg.url || '';
+      const info = parseFilecryptUrlInfo(tabUrl);
+
+      if (info.isContainer && info.containerKey) {
+        if (targetEnabled) {
+          delete powerState.disabledContainers[info.containerKey];
+        } else {
+          powerState.disabledContainers[info.containerKey] = {
+            ts: Date.now(),
+            id: info.containerId || info.containerKey.slice('container:'.length).toUpperCase()
+          };
+          powerState = normalizePowerState(powerState);
+        }
+        await persistPowerState();
+      } else if (info.isFilecrypt && targetTabId >= 0) {
+        if (targetEnabled) {
+          disabledTabIds.delete(targetTabId);
+        } else {
+          disabledTabIds.add(targetTabId);
+        }
+        await persistDisabledTabsSession();
+      }
+
+      await reconcileAllFilecryptTabs();
+      return buildPopupStateSnapshot(targetTabId);
+    })
+      .then((snap) => sendResponse(snap))
+      .catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
 
   if (msg && msg.type === 'START_JOB') {
     const ruleId = nextJobRuleId();
     const job = {
       jobId: msg.jobId,
-      tabId,
+      tabId: senderTabId,
       ruleId,
       linkUrl: msg.linkUrl,
       goUrl: null,
@@ -508,7 +967,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg && msg.type === 'CANCEL_TAB_JOBS') {
-    cleanupJobsForTab(tabId);
+    cleanupJobsForTab(senderTabId);
     sendResponse({ ok: true });
     return false;
   }
