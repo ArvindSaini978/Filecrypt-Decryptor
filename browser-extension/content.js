@@ -38,7 +38,37 @@
         debugMode: false
     };
 
-    let settings = { ...DEFAULT_SETTINGS };
+    function normalizeSettings(raw) {
+        const merged = { ...DEFAULT_SETTINGS, ...(raw && typeof raw === 'object' ? raw : {}) };
+        let conc = parseInt(merged.concurrency, 10);
+        if (isNaN(conc) || conc < 1) conc = DEFAULT_SETTINGS.concurrency;
+        if (conc > 4) conc = 4;
+        return {
+            concurrency: conc,
+            autoDecryptOnSelect: Boolean(merged.autoDecryptOnSelect),
+            instantCnl: Boolean(merged.instantCnl),
+            skipOffline: Boolean(merged.skipOffline),
+            autoCopy: Boolean(merged.autoCopy),
+            checkForUpdates: Boolean(merged.checkForUpdates),
+            debugMode: Boolean(merged.debugMode)
+        };
+    }
+
+    function hasSettingsDiff(a, b) {
+        if (!a || !b) return true;
+        return (
+            a.concurrency !== b.concurrency ||
+            a.autoDecryptOnSelect !== b.autoDecryptOnSelect ||
+            a.instantCnl !== b.instantCnl ||
+            a.skipOffline !== b.skipOffline ||
+            a.autoCopy !== b.autoCopy ||
+            a.checkForUpdates !== b.checkForUpdates ||
+            a.debugMode !== b.debugMode
+        );
+    }
+
+    let settings = normalizeSettings(DEFAULT_SETTINGS);
+    let onSettingsExternalSync = null;
     const debugEntries = [];
     let debugCopyBtn = null;
     let toastAnimFrame = null;
@@ -65,12 +95,10 @@
                                 resolve(settings);
                                 return;
                             }
-                            if (res && res.fc_settings) {
-                                settings = { ...DEFAULT_SETTINGS, ...res.fc_settings };
-                                if (settings.concurrency > 4) settings.concurrency = 4;
-                                if (settings.concurrency < 1) settings.concurrency = 1;
-                            }
-                        } catch (err) { }
+                            settings = normalizeSettings(res && res.fc_settings);
+                        } catch (err) {
+                            settings = normalizeSettings(DEFAULT_SETTINGS);
+                        }
                         resolve(settings);
                     });
                 } else {
@@ -83,6 +111,7 @@
     }
 
     function saveSettings(feedbackMsg) {
+        settings = normalizeSettings(settings);
         if (isExtensionContextValid()) {
             try {
                 if (chrome.storage && chrome.storage.local) {
@@ -95,6 +124,27 @@
         if (feedbackMsg) {
             showToast('Setting Updated', feedbackMsg, 'success', 5000);
         }
+    }
+
+    if (isExtensionContextValid()) {
+        try {
+            if (chrome.storage && chrome.storage.onChanged) {
+                chrome.storage.onChanged.addListener((changes, areaName) => {
+                    if (!isExtensionContextValid() || areaName !== 'local' || !changes || !('fc_settings' in changes)) {
+                        return;
+                    }
+                    const prevSettings = { ...settings };
+                    const nextSettings = normalizeSettings(changes.fc_settings.newValue);
+                    if (!hasSettingsDiff(prevSettings, nextSettings)) {
+                        return;
+                    }
+                    settings = nextSettings;
+                    if (typeof onSettingsExternalSync === 'function') {
+                        onSettingsExternalSync(prevSettings, nextSettings);
+                    }
+                });
+            }
+        } catch (e) { }
     }
 
     // Unified 5-Second Notification Card (1px border + 4px left border + bottom progress bar + [✕])
@@ -1389,6 +1439,18 @@
             }
         }
         syncSettingsUI();
+
+        onSettingsExternalSync = (prevSettings, nextSettings) => {
+            syncSettingsUI();
+            if (prevSettings.instantCnl !== nextSettings.instantCnl) {
+                handleCnlToggleChange();
+            } else if (prevSettings.concurrency !== nextSettings.concurrency) {
+                updateModeBadgeAndControls();
+            }
+            if (!prevSettings.checkForUpdates && nextSettings.checkForUpdates) {
+                checkExtensionUpdate(false);
+            }
+        };
 
         settingsBtn.addEventListener('click', (e) => {
             e.stopPropagation();
