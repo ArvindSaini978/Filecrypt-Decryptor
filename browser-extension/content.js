@@ -244,6 +244,9 @@
         const overlay = document.getElementById('fc-captcha-overlay');
         if (overlay) overlay.remove();
 
+        const updateModal = document.getElementById('fc-update-modal-overlay');
+        if (updateModal) updateModal.remove();
+
         const toast = document.getElementById('fc-float-toast');
         if (toast) toast.remove();
 
@@ -1246,6 +1249,294 @@
         @keyframes fcSpin {
             to { transform: rotate(360deg); }
         }
+
+        /* =====================================================================
+           "WHAT'S NEW" RELEASE NOTES GLASSMORPHIC MODAL DIALOG
+           ===================================================================== */
+        #fc-update-modal-overlay {
+            position: fixed !important;
+            inset: 0 !important;
+            z-index: 2147483646 !important;
+            background: rgba(4, 8, 16, 0.42) !important;
+            display: none !important;
+            align-items: center !important;
+            justify-content: center !important;
+            padding: 20px !important;
+            box-sizing: border-box !important;
+            font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+        }
+        #fc-update-modal-overlay.open {
+            display: flex !important;
+        }
+        .fc-update-modal-card {
+            display: flex !important;
+            flex-direction: column !important;
+            width: 660px !important;
+            max-width: 100% !important;
+            max-height: calc(100vh - 40px) !important;
+            overflow: hidden !important;
+            background: rgba(11, 15, 23, 0.58) !important;
+            backdrop-filter: blur(18px) saturate(140%) !important;
+            -webkit-backdrop-filter: blur(18px) saturate(140%) !important;
+            border: 1px solid rgba(255, 255, 255, 0.16) !important;
+            border-radius: 14px !important;
+            box-shadow: 0 24px 60px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+            color: #e6eef8 !important;
+            text-align: left !important;
+            box-sizing: border-box !important;
+            animation: fcModalIn 0.16s cubic-bezier(0.16, 1, 0.3, 1) !important;
+        }
+        @keyframes fcModalIn {
+            from { opacity: 0; transform: translateY(8px) scale(0.985); }
+            to { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        .fc-update-modal-header {
+            flex-shrink: 0 !important;
+            display: flex !important;
+            align-items: center !important;
+            justify-content: space-between !important;
+            gap: 14px !important;
+            padding: 16px 22px !important;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.1) !important;
+            background: rgba(15, 23, 42, 0.35) !important;
+        }
+        .fc-update-modal-title-wrap {
+            display: flex !important;
+            flex-direction: column !important;
+            gap: 5px !important;
+            min-width: 0 !important;
+        }
+        .fc-update-modal-title {
+            margin: 0 !important;
+            font-size: 16.5px !important;
+            font-weight: 700 !important;
+            color: #f8fafc !important;
+            letter-spacing: 0.1px !important;
+            display: flex !important;
+            align-items: center !important;
+            gap: 8px !important;
+        }
+        .fc-update-modal-title span.fc-star {
+            color: #fbbf24 !important;
+        }
+        .fc-update-modal-meta {
+            display: flex !important;
+            align-items: center !important;
+            flex-wrap: wrap !important;
+            gap: 10px !important;
+            font-size: 12.5px !important;
+            color: #94a3b8 !important;
+        }
+        .fc-update-ver-badge {
+            display: inline-flex !important;
+            align-items: center !important;
+            padding: 2.5px 9px !important;
+            border-radius: 6px !important;
+            background: rgba(56, 189, 248, 0.16) !important;
+            border: 1px solid rgba(56, 189, 248, 0.38) !important;
+            color: #38bdf8 !important;
+            font-size: 12px !important;
+            font-weight: 700 !important;
+            font-variant-numeric: tabular-nums !important;
+        }
+        .fc-update-modal-close {
+            background: rgba(255, 255, 255, 0.08) !important;
+            border: 1px solid rgba(255, 255, 255, 0.14) !important;
+            border-radius: 7px !important;
+            color: #cbd5e1 !important;
+            width: 32px !important;
+            height: 32px !important;
+            display: inline-flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            font-size: 15px !important;
+            font-weight: 700 !important;
+            cursor: pointer !important;
+            padding: 0 !important;
+            flex-shrink: 0 !important;
+            transition: all 0.15s ease !important;
+        }
+        .fc-update-modal-close:hover {
+            background: rgba(255, 255, 255, 0.18) !important;
+            color: #ffffff !important;
+        }
+
+        /* Middle "What's New" Scrollable Body (Matches Toolbar Popup Scrollbar) */
+        .fc-update-modal-body {
+            flex: 1 1 auto !important;
+            overflow-y: auto !important;
+            overflow-x: hidden !important;
+            overscroll-behavior: contain !important;
+            padding: 18px 22px !important;
+            font-size: 13.5px !important;
+            line-height: 1.58 !important;
+            color: #e2e8f0 !important;
+            scrollbar-width: thin !important;
+            scrollbar-color: #3b4d63 #111b29 !important;
+        }
+        .fc-update-modal-body::-webkit-scrollbar {
+            width: 6px !important;
+        }
+        .fc-update-modal-body::-webkit-scrollbar-track {
+            background: #111b29 !important;
+        }
+        .fc-update-modal-body::-webkit-scrollbar-thumb {
+            border-radius: 6px !important;
+            background: #3b4d63 !important;
+        }
+        .fc-update-subhead {
+            margin: 0 0 12px 0 !important;
+            font-size: 14.5px !important;
+            font-weight: 700 !important;
+            color: #38bdf8 !important;
+            letter-spacing: 0.2px !important;
+        }
+        .fc-update-subhead:not(:first-child) {
+            margin-top: 16px !important;
+        }
+        .fc-update-para {
+            margin: 0 0 12px 0 !important;
+            color: #cbd5e1 !important;
+            font-size: 13.5px !important;
+        }
+        .fc-update-list {
+            margin: 0 !important;
+            padding-left: 0 !important;
+            list-style: none !important;
+            color: #e2e8f0 !important;
+        }
+        .fc-update-list li {
+            margin-bottom: 11px !important;
+            color: #cbd5e1 !important;
+            line-height: 1.56 !important;
+        }
+        .fc-update-list li:last-child {
+            margin-bottom: 0 !important;
+        }
+        .fc-update-list strong,
+        .fc-update-para strong {
+            color: #f8fafc !important;
+            font-weight: 600 !important;
+        }
+        .fc-update-code {
+            display: inline-block !important;
+            padding: 0 5px !important;
+            margin: 0 1px !important;
+            background: rgba(148, 163, 184, 0.14) !important;
+            border: 1px solid rgba(148, 163, 184, 0.22) !important;
+            border-radius: 4px !important;
+            color: #e2e8f0 !important;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important;
+            font-size: 12px !important;
+            font-weight: 500 !important;
+            line-height: 1.35 !important;
+        }
+        .fc-update-state-box {
+            display: flex !important;
+            flex-direction: column !important;
+            align-items: center !important;
+            justify-content: center !important;
+            gap: 12px !important;
+            padding: 28px 20px !important;
+            border-radius: 10px !important;
+            background: rgba(15, 23, 42, 0.55) !important;
+            border: 1px solid rgba(148, 176, 205, 0.2) !important;
+            text-align: center !important;
+            color: #e2e8f0 !important;
+        }
+        .fc-update-state-box.is-error {
+            border-color: rgba(245, 158, 11, 0.45) !important;
+            background: rgba(245, 158, 11, 0.1) !important;
+        }
+        .fc-update-state-title {
+            font-size: 14.5px !important;
+            font-weight: 700 !important;
+            color: #fbbf24 !important;
+        }
+        .fc-update-state-sub {
+            font-size: 13px !important;
+            color: #cbd5e1 !important;
+            max-width: 480px !important;
+            line-height: 1.5 !important;
+        }
+        .fc-update-retry-btn {
+            height: 34px !important;
+            padding: 0 14px !important;
+            background: rgba(245, 158, 11, 0.2) !important;
+            color: #fbbf24 !important;
+            border: 1px solid rgba(245, 158, 11, 0.55) !important;
+            border-radius: 7px !important;
+            font-size: 12.5px !important;
+            font-weight: 700 !important;
+            cursor: pointer !important;
+        }
+        .fc-update-retry-btn:hover {
+            background: rgba(245, 158, 11, 0.32) !important;
+            color: #fde68a !important;
+        }
+
+        /* Bottom Download & Quick Update Section */
+        .fc-update-modal-footer {
+            flex-shrink: 0 !important;
+            display: flex !important;
+            flex-direction: column !important;
+            gap: 13px !important;
+            padding: 16px 22px 18px 22px !important;
+            border-top: 1px solid rgba(255, 255, 255, 0.1) !important;
+            background: rgba(15, 23, 42, 0.42) !important;
+        }
+        .fc-update-tip-box {
+            padding: 11px 14px !important;
+            background: rgba(15, 23, 42, 0.55) !important;
+            border: 1px solid rgba(56, 189, 248, 0.28) !important;
+            border-left: 4px solid #38bdf8 !important;
+            border-radius: 8px !important;
+            font-size: 13px !important;
+            line-height: 1.55 !important;
+            color: #cbd5e1 !important;
+        }
+        .fc-update-tip-box strong {
+            color: #f8fafc !important;
+        }
+        .fc-update-actions {
+            display: flex !important;
+            align-items: center !important;
+            justify-content: flex-end !important;
+            gap: 10px !important;
+        }
+        .fc-update-later-btn {
+            height: 40px !important;
+            padding: 0 18px !important;
+            background: rgba(51, 65, 85, 0.52) !important;
+            color: #e2e8f0 !important;
+            border: 1px solid rgba(148, 176, 205, 0.28) !important;
+            border-radius: 8px !important;
+            font-size: 13px !important;
+            font-weight: 600 !important;
+            cursor: pointer !important;
+        }
+        .fc-update-later-btn:hover {
+            background: rgba(71, 85, 105, 0.72) !important;
+            color: #ffffff !important;
+        }
+        .fc-update-download-cta {
+            flex: 1 !important;
+            height: 40px !important;
+            padding: 0 18px !important;
+            background: linear-gradient(135deg, #4f46e5, #4338ca) !important;
+            color: #ffffff !important;
+            border: 1px solid #6366f1 !important;
+            border-radius: 8px !important;
+            font-size: 13.5px !important;
+            font-weight: 700 !important;
+            text-decoration: none !important;
+            box-shadow: 0 4px 14px rgba(79, 70, 229, 0.35) !important;
+        }
+        .fc-update-download-cta:hover {
+            background: linear-gradient(135deg, #6366f1, #4f46e5) !important;
+            border-color: #818cf8 !important;
+            color: #ffffff !important;
+        }
     `;
 
     // ------------------------------------------------------------------------
@@ -1805,6 +2096,8 @@
             setDebug.classList.toggle('on', Boolean(settings.debugMode));
             if (!settings.checkForUpdates && updatePill) {
                 updatePill.style.display = 'none';
+                const openModal = document.getElementById('fc-update-modal-overlay');
+                if (openModal) openModal.classList.remove('open');
             }
             debugCopyBtn.style.display = settings.debugMode ? 'inline-flex' : 'none';
             if (settings.debugMode) {
@@ -2022,29 +2315,396 @@
             return r3 > l3;
         }
 
+        const UPDATE_CACHE_KEY = 'fc_ext_update_cache';
+        const UPDATE_CACHE_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
+        let latestDetectedVer = null;
+        let cachedReleaseMeta = null; // { version, body, publishedAt, assetName, fetchError }
+        let updateModalReqSeq = 0;
+
+        function escapeHtmlSafe(str) {
+            return String(str || '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function formatInlineMarkdown(rawLine) {
+            // Unescape markdown backslash escapes (e.g. \*\* or \&) if present
+            const cleaned = String(rawLine || '').replace(/\\([*`_~&[\]()#-])/g, '$1');
+            const tokens = [];
+            let tokenized = cleaned.replace(/`([^`]+)`/g, (_, codeText) => {
+                const token = `%%FCTOK_${tokens.length}%%`;
+                tokens.push(`<code class="fc-update-code">${escapeHtmlSafe(codeText)}</code>`);
+                return token;
+            });
+            tokenized = tokenized.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, href) => {
+                const token = `%%FCTOK_${tokens.length}%%`;
+                tokens.push(
+                    `<a href="${escapeHtmlSafe(href)}" target="_blank" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:underline;">${escapeHtmlSafe(label)}</a>`
+                );
+                return token;
+            });
+
+            let html = escapeHtmlSafe(tokenized);
+            html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+            tokens.forEach((tokHtml, idx) => {
+                html = html.replace(`%%FCTOK_${idx}%%`, () => tokHtml);
+            });
+            return html;
+        }
+
+        function extractChangelogSection(rawBody) {
+            if (!rawBody || typeof rawBody !== 'string') return '';
+            const normalized = rawBody.replace(/\r\n/g, '\n');
+
+            // Priority 1: Forgiving hidden HTML comment markers (any spaces/casing/separator)
+            const markerMatch = normalized.match(/<!--\s*changelog[\s_-]*start\s*-->([\s\S]*?)<!--\s*changelog[\s_-]*end\s*-->/i);
+            if (markerMatch && markerMatch[1] && markerMatch[1].trim()) {
+                return markerMatch[1].trim();
+            }
+
+            // Priority 2: Fallback extraction from ### 🆕 (What's New / Key Highlights) until --- or ### 📦 Downloads
+            const lines = normalized.split('\n');
+            const extracted = [];
+            let started = false;
+
+            for (const rawLine of lines) {
+                const trimmed = rawLine.trim().replace(/^\\+/, '');
+                if (!started) {
+                    if (/^#{2,4}\s+.*(what's new|key highlights|changelog|changes|features)/i.test(trimmed)) {
+                        started = true;
+                        extracted.push(trimmed);
+                    }
+                    continue;
+                }
+                if (
+                    /^---+$/.test(trimmed) ||
+                    /^#{2,4}\s+.*(downloads|quick start|installation|how to|sha-256|checksum)/i.test(trimmed) ||
+                    /^\*\*Full Changelog\*\*/i.test(trimmed)
+                ) {
+                    break;
+                }
+                extracted.push(rawLine);
+            }
+
+            const joined = extracted.join('\n').trim();
+            return joined || normalized.split(/\n---+\n/)[0].trim();
+        }
+
+        function renderChangelogHtml(rawBody) {
+            const section = extractChangelogSection(rawBody);
+            if (!section) return '';
+
+            const lines = section.split('\n');
+            let html = '';
+            let inList = false;
+
+            const closeList = () => {
+                if (inList) {
+                    html += '</ul>';
+                    inList = false;
+                }
+            };
+
+            for (const rawLine of lines) {
+                const trimmed = rawLine.trim().replace(/^\\+/, '');
+                if (!trimmed || /^<!--.*-->$/.test(trimmed)) continue;
+
+                const headingMatch = trimmed.match(/^#{2,4}\s+(.+)$/);
+                if (headingMatch) {
+                    closeList();
+                    html += `<div class="fc-update-subhead">${formatInlineMarkdown(headingMatch[1].trim())}</div>`;
+                    continue;
+                }
+
+                const bulletMatch = trimmed.match(/^[-*]\s+(.+)$/);
+                if (bulletMatch) {
+                    if (!inList) {
+                        html += '<ul class="fc-update-list">';
+                        inList = true;
+                    }
+                    html += `<li>${formatInlineMarkdown(bulletMatch[1].trim())}</li>`;
+                    continue;
+                }
+
+                closeList();
+                html += `<p class="fc-update-para">${formatInlineMarkdown(trimmed)}</p>`;
+            }
+
+            closeList();
+            return html;
+        }
+
+        function formatReleaseDate(isoStr) {
+            if (!isoStr) return '';
+            try {
+                const d = new Date(isoStr);
+                if (isNaN(d.getTime())) return '';
+                return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+            } catch (e) {
+                return '';
+            }
+        }
+
+        async function fetchReleaseChangelog(remoteVer, forceNetwork = false) {
+            if (!remoteVer) return { version: '', body: '', publishedAt: '', fetchError: 'Missing version' };
+
+            if (
+                !forceNetwork &&
+                cachedReleaseMeta &&
+                cachedReleaseMeta.version === remoteVer &&
+                cachedReleaseMeta.body
+            ) {
+                return cachedReleaseMeta;
+            }
+
+            if (!forceNetwork && isExtensionContextValid() && chrome.storage && chrome.storage.local) {
+                const cached = await new Promise((resolve) => {
+                    try {
+                        chrome.storage.local.get([UPDATE_CACHE_KEY], (res) => {
+                            try {
+                                resolve(chrome.runtime && chrome.runtime.lastError ? null : res);
+                            } catch {
+                                resolve(null);
+                            }
+                        });
+                    } catch {
+                        resolve(null);
+                    }
+                });
+                const info = cached && cached[UPDATE_CACHE_KEY];
+                if (info && info.latestVersion === remoteVer && info.releaseNotes) {
+                    cachedReleaseMeta = {
+                        version: remoteVer,
+                        body: info.releaseNotes,
+                        publishedAt: info.publishedAt || '',
+                        assetName: info.assetName || '',
+                        fetchError: null
+                    };
+                    return cachedReleaseMeta;
+                }
+            }
+
+            try {
+                const apiUrl = `https://api.github.com/repos/ArvindSaini978/Filecrypt-Decryptor/releases/tags/ext-v${encodeURIComponent(remoteVer)}`;
+                const res = await fetch(apiUrl, {
+                    headers: { Accept: 'application/vnd.github.v3+json' },
+                    cache: 'no-store'
+                });
+                if (!res.ok) {
+                    const reason = res.status === 403
+                        ? 'GitHub API rate limit reached (HTTP 403)'
+                        : `GitHub API returned HTTP ${res.status}`;
+                    return { version: remoteVer, body: '', publishedAt: '', assetName: '', fetchError: reason };
+                }
+                const data = await res.json();
+                const body = data && typeof data.body === 'string' ? data.body.trim() : '';
+                const publishedAt = data && data.published_at ? String(data.published_at) : '';
+                const assets = data && Array.isArray(data.assets) ? data.assets : [];
+                const zipAsset = assets.find((a) => a && typeof a.name === 'string' && /\.zip$/i.test(a.name));
+                const assetName = zipAsset ? zipAsset.name : '';
+
+                if (!body) {
+                    return {
+                        version: remoteVer,
+                        body: '',
+                        publishedAt,
+                        assetName,
+                        fetchError: 'Release notes body was empty on GitHub.'
+                    };
+                }
+
+                cachedReleaseMeta = {
+                    version: remoteVer,
+                    body,
+                    publishedAt,
+                    assetName,
+                    fetchError: null
+                };
+
+                if (isExtensionContextValid() && chrome.storage && chrome.storage.local) {
+                    try {
+                        chrome.storage.local.get([UPDATE_CACHE_KEY], (prev) => {
+                            const existing = (prev && prev[UPDATE_CACHE_KEY]) || {};
+                            chrome.storage.local.set({
+                                [UPDATE_CACHE_KEY]: {
+                                    ...existing,
+                                    checkedAt: existing.checkedAt || Date.now(),
+                                    latestVersion: remoteVer,
+                                    releaseNotes: body,
+                                    publishedAt,
+                                    assetName
+                                }
+                            }, () => {
+                                try { void (chrome.runtime && chrome.runtime.lastError); } catch (e) { }
+                            });
+                        });
+                    } catch (e) { }
+                }
+
+                return cachedReleaseMeta;
+            } catch (err) {
+                return {
+                    version: remoteVer,
+                    body: '',
+                    publishedAt: '',
+                    assetName: '',
+                    fetchError: 'Network error while contacting GitHub Releases API.'
+                };
+            }
+        }
+
+        function ensureUpdateModalElement() {
+            let modalOverlay = document.getElementById('fc-update-modal-overlay');
+            if (modalOverlay) return modalOverlay;
+
+            modalOverlay = document.createElement('div');
+            modalOverlay.id = 'fc-update-modal-overlay';
+            modalOverlay.setAttribute('role', 'dialog');
+            modalOverlay.setAttribute('aria-modal', 'true');
+            modalOverlay.setAttribute('aria-labelledby', 'fc-update-modal-title');
+            modalOverlay.innerHTML = `
+                <div class="fc-update-modal-card">
+                    <div class="fc-update-modal-header">
+                        <div class="fc-update-modal-title-wrap">
+                            <h3 id="fc-update-modal-title" class="fc-update-modal-title">
+                                <span class="fc-star">★</span>
+                                <span id="fc-update-modal-heading">What's New</span>
+                            </h3>
+                            <div class="fc-update-modal-meta">
+                                <span id="fc-update-ver-compare" class="fc-update-ver-badge">v${extVersion}</span>
+                                <span id="fc-update-date-label"></span>
+                            </div>
+                        </div>
+                        <button id="fc-update-modal-close" type="button" class="fc-update-modal-close" title="Close">✕</button>
+                    </div>
+
+                    <div id="fc-update-modal-body" class="fc-update-modal-body"></div>
+
+                    <div class="fc-update-modal-footer">
+                        <div class="fc-update-tip-box">
+                            💡 <strong>How to update:</strong> Download <span id="fc-update-zip-slot"><strong>the release ZIP</strong></span> from GitHub Assets, extract &amp; replace your extension folder, then click <strong>↻ Reload</strong> on your browser's Extensions page.
+                        </div>
+                        <div class="fc-update-actions">
+                            <button id="fc-update-later-btn" type="button" class="fc-btn-base fc-update-later-btn">Maybe Later</button>
+                            <a id="fc-update-github-cta" target="_blank" rel="noopener noreferrer" class="fc-btn-base fc-update-download-cta">
+                                🚀 View Release &amp; Download on GitHub ↗
+                            </a>
+                        </div>
+                    </div>
+                </div>
+            `;
+            document.body.appendChild(modalOverlay);
+
+            const closeModal = () => modalOverlay.classList.remove('open');
+            modalOverlay.querySelector('#fc-update-modal-close').addEventListener('click', closeModal);
+            modalOverlay.querySelector('#fc-update-later-btn').addEventListener('click', closeModal);
+            modalOverlay.addEventListener('click', (e) => {
+                if (e.target === modalOverlay) closeModal();
+            });
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape' && modalOverlay.classList.contains('open')) {
+                    closeModal();
+                }
+            }, { signal: abortController.signal });
+
+            return modalOverlay;
+        }
+
+        async function openUpdateModal(remoteVer, forceRetry = false) {
+            if (isTornDown || !document.body || !remoteVer) return;
+            const mySeq = ++updateModalReqSeq;
+            const modalOverlay = ensureUpdateModalElement();
+            const headingEl = modalOverlay.querySelector('#fc-update-modal-heading');
+            const verCompareEl = modalOverlay.querySelector('#fc-update-ver-compare');
+            const dateLabelEl = modalOverlay.querySelector('#fc-update-date-label');
+            const bodyEl = modalOverlay.querySelector('#fc-update-modal-body');
+            const zipSlotEl = modalOverlay.querySelector('#fc-update-zip-slot');
+            const ctaEl = modalOverlay.querySelector('#fc-update-github-cta');
+
+            const renderZipSlot = (name) => {
+                if (!zipSlotEl) return;
+                if (name) {
+                    zipSlotEl.innerHTML = `<code class="fc-update-code">${escapeHtmlSafe(name)}</code>`;
+                } else {
+                    zipSlotEl.innerHTML = '<strong>the release ZIP</strong>';
+                }
+            };
+
+            const releaseUrl = `https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases/tag/ext-v${remoteVer}`;
+            headingEl.textContent = `What's New in v${remoteVer}`;
+            verCompareEl.textContent = `v${extVersion} ➔ v${remoteVer}`;
+            renderZipSlot(
+                cachedReleaseMeta && cachedReleaseMeta.version === remoteVer
+                    ? cachedReleaseMeta.assetName
+                    : ''
+            );
+            ctaEl.href = releaseUrl;
+            ctaEl.textContent = `🚀 Download v${remoteVer} on GitHub ↗`;
+
+            bodyEl.innerHTML = `
+                <div class="fc-update-state-box">
+                    <div class="fc-captcha-spinner"></div>
+                    <div class="fc-update-state-sub">Loading What's New changelog for v${escapeHtmlSafe(remoteVer)} from GitHub...</div>
+                </div>
+            `;
+            modalOverlay.classList.add('open');
+
+            const meta = await fetchReleaseChangelog(remoteVer, forceRetry);
+            if (isTornDown || mySeq !== updateModalReqSeq || !modalOverlay.classList.contains('open')) return;
+
+            renderZipSlot(meta.assetName);
+            const formattedDate = formatReleaseDate(meta.publishedAt);
+            dateLabelEl.textContent = formattedDate ? `Released ${formattedDate}` : 'GitHub Release';
+
+            const renderedHtml = meta.body ? renderChangelogHtml(meta.body) : '';
+            if (renderedHtml) {
+                bodyEl.innerHTML = renderedHtml;
+            } else {
+                const reasonText = meta.fetchError || 'Could not parse changelog section from release notes.';
+                bodyEl.innerHTML = `
+                    <div class="fc-update-state-box is-error">
+                        <div class="fc-update-state-title">⚠️ Could Not Load Changelog Preview</div>
+                        <div class="fc-update-state-sub">
+                            ${escapeHtmlSafe(reasonText)}<br>
+                            You can retry loading the changelog below, or open the release page directly on GitHub.
+                        </div>
+                        <button id="fc-update-retry-fetch" type="button" class="fc-btn-base fc-update-retry-btn">↻ Retry Loading Changelog</button>
+                    </div>
+                `;
+                const retryFetchBtn = bodyEl.querySelector('#fc-update-retry-fetch');
+                if (retryFetchBtn) {
+                    retryFetchBtn.addEventListener('click', () => openUpdateModal(remoteVer, true));
+                }
+            }
+        }
+
+        updatePill.addEventListener('click', (e) => {
+            if (isTornDown || !latestDetectedVer) return;
+            // Allow Ctrl/Cmd/Shift click to open GitHub directly in a new tab if desired
+            if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+            e.preventDefault();
+            openUpdateModal(latestDetectedVer, false);
+        });
+
         async function checkExtensionUpdate(forceCheck = false) {
             if (isTornDown || !settings.checkForUpdates || !isExtensionContextValid()) return;
-            let localVer = '1.0.0';
-            try {
-                if (chrome.runtime && chrome.runtime.getManifest) {
-                    localVer = chrome.runtime.getManifest().version || '1.0.0';
-                }
-            } catch (e) {
-                return;
-            }
-            const CACHE_KEY = 'fc_ext_update_cache';
-            const CACHE_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
+            let localVer = extVersion;
 
             const applyUpdateBanner = (remoteVer, announceToast) => {
                 if (isTornDown || !isNewerSemver(localVer, remoteVer)) return;
+                latestDetectedVer = remoteVer;
                 const releaseUrl = `https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases/tag/ext-v${remoteVer}`;
                 updatePill.href = releaseUrl;
-                updatePill.textContent = `★ Update v${remoteVer} ↗`;
+                updatePill.textContent = `★ Update v${remoteVer}`;
+                updatePill.title = `Click to see What's New in v${remoteVer} & download update`;
                 updatePill.style.display = 'inline-flex';
                 if (announceToast) {
                     showToast(
                         `★ Update Available (v${remoteVer})`,
-                        `Click "★ Update v${remoteVer} ↗" in the toolbar to download and replace your extension folder.`,
+                        `Click "★ Update v${remoteVer}" in the toolbar to view What's New & download the update.`,
                         'warn',
                         6000
                     );
@@ -2055,7 +2715,7 @@
                 if (!forceCheck && isExtensionContextValid() && chrome.storage && chrome.storage.local) {
                     const cached = await new Promise((resolve) => {
                         try {
-                            chrome.storage.local.get([CACHE_KEY], (res) => {
+                            chrome.storage.local.get([UPDATE_CACHE_KEY], (res) => {
                                 try {
                                     if (chrome.runtime && chrome.runtime.lastError) {
                                         resolve(null);
@@ -2071,9 +2731,18 @@
                         }
                     });
                     if (isTornDown) return;
-                    const info = cached && cached[CACHE_KEY];
-                    if (info && info.checkedAt && (Date.now() - info.checkedAt < CACHE_TTL_MS)) {
+                    const info = cached && cached[UPDATE_CACHE_KEY];
+                    if (info && info.checkedAt && (Date.now() - info.checkedAt < UPDATE_CACHE_TTL_MS)) {
                         if (info.latestVersion) {
+                            if (info.releaseNotes) {
+                                cachedReleaseMeta = {
+                                    version: info.latestVersion,
+                                    body: info.releaseNotes,
+                                    publishedAt: info.publishedAt || '',
+                                    assetName: info.assetName || '',
+                                    fetchError: null
+                                };
+                            }
                             applyUpdateBanner(info.latestVersion, false);
                         }
                         return;
@@ -2092,18 +2761,29 @@
 
                 if (isExtensionContextValid() && chrome.storage && chrome.storage.local) {
                     try {
-                        chrome.storage.local.set({
-                            [CACHE_KEY]: {
-                                checkedAt: Date.now(),
-                                latestVersion: remoteVer
-                            }
-                        }, () => {
-                            try { void (chrome.runtime && chrome.runtime.lastError); } catch (e) { }
+                        chrome.storage.local.get([UPDATE_CACHE_KEY], (prev) => {
+                            const existing = (prev && prev[UPDATE_CACHE_KEY]) || {};
+                            const keepNotes = existing.latestVersion === remoteVer;
+                            chrome.storage.local.set({
+                                [UPDATE_CACHE_KEY]: {
+                                    checkedAt: Date.now(),
+                                    latestVersion: remoteVer,
+                                    releaseNotes: keepNotes ? existing.releaseNotes : undefined,
+                                    publishedAt: keepNotes ? existing.publishedAt : undefined,
+                                    assetName: keepNotes ? existing.assetName : undefined
+                                }
+                            }, () => {
+                                try { void (chrome.runtime && chrome.runtime.lastError); } catch (e) { }
+                            });
                         });
                     } catch (e) { }
                 }
 
-                applyUpdateBanner(remoteVer, true);
+                if (isNewerSemver(localVer, remoteVer)) {
+                    // Pre-warm the release notes cache in the background
+                    fetchReleaseChangelog(remoteVer, false).catch(() => { });
+                    applyUpdateBanner(remoteVer, true);
+                }
             } catch (e) {
                 dlog('UPDATE_CHK', 'Could not check for extension updates');
             }
