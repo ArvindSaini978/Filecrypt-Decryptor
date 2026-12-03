@@ -30,7 +30,8 @@
     "declarativeNetRequestWithHostAccess",
     "webRequest",
     "storage",
-    "clipboardWrite"
+    "clipboardWrite",
+    "scripting"
   ],
   "host_permissions": [
     "*://*.filecrypt.cc/*",

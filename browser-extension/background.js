@@ -48,73 +48,219 @@ const AD_KEYWORDS = [
 const activeJobs = new Map();
 let ruleSlotCounter = 0;
 
+const FILECRYPT_DOMAINS = [
+  'filecrypt.cc',
+  'filecrypt.to',
+  'filecrypt.co',
+  'filecrypt.org',
+  'filecrypt.is'
+];
+
+const injectingTabs = new Set();
+let baseRulesPromise = null;
+
 function nextJobRuleId() {
+  const usedRuleIds = new Set();
+  for (const job of activeJobs.values()) {
+    if (job.ruleId) usedRuleIds.add(job.ruleId);
+  }
+  for (let i = 0; i < 60; i++) {
+    ruleSlotCounter = (ruleSlotCounter + 1) % 60;
+    const candidate = JOB_RULE_BASE_ID + ruleSlotCounter;
+    if (!usedRuleIds.has(candidate)) {
+      return candidate;
+    }
+  }
   ruleSlotCounter = (ruleSlotCounter + 1) % 60;
   return JOB_RULE_BASE_ID + ruleSlotCounter;
 }
 
-async function ensureBaseAndAdRules() {
+function isInjectableFilecryptUrl(url) {
+  if (!url || typeof url !== 'string') return false;
   try {
-    const removeIds = [
-      RULE_ID_BASE_UNFRAME,
-      ...AD_KEYWORDS.map((_, idx) => AD_RULE_BASE_ID + idx)
-    ];
-
-    const addRules = [
-      {
-        id: RULE_ID_BASE_UNFRAME,
-        priority: 50,
-        action: {
-          type: 'modifyHeaders',
-          requestHeaders: [
-            { header: 'Sec-Fetch-Mode', operation: 'set', value: 'navigate' },
-            { header: 'Sec-Fetch-Dest', operation: 'set', value: 'document' },
-            { header: 'Sec-Fetch-Site', operation: 'set', value: 'same-origin' },
-            { header: 'Sec-Fetch-User', operation: 'set', value: '?1' },
-            { header: 'Upgrade-Insecure-Requests', operation: 'set', value: '1' }
-          ],
-          responseHeaders: [
-            { header: 'x-frame-options', operation: 'remove' },
-            { header: 'content-security-policy', operation: 'remove' },
-            { header: 'cross-origin-opener-policy', operation: 'remove' },
-            { header: 'cross-origin-embedder-policy', operation: 'remove' },
-            { header: 'cross-origin-resource-policy', operation: 'remove' }
-          ]
-        },
-        condition: {
-          regexFilter: '^https?://([a-z0-9-]+\\.)*filecrypt\\.[a-z]+/(Link|Go)/',
-          resourceTypes: ['sub_frame']
-        }
-      },
-      ...AD_KEYWORDS.map((kw, idx) => ({
-        id: AD_RULE_BASE_ID + idx,
-        priority: 300,
-        action: { type: 'block' },
-        condition: {
-          urlFilter: `*${kw}*`,
-          initiatorDomains: [
-            'filecrypt.cc',
-            'filecrypt.to',
-            'filecrypt.co',
-            'filecrypt.org',
-            'filecrypt.is'
-          ]
-        }
-      }))
-    ];
-
-    await chrome.declarativeNetRequest.updateSessionRules({
-      removeRuleIds: removeIds,
-      addRules: addRules
-    });
-  } catch (err) {
-    console.error('[FC-BG] Base/Ad DNR rule error:', err);
+    const u = new URL(url);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    if (u.search.includes('__cf_chl_') || u.pathname.startsWith('/cdn-cgi/')) {
+      return false;
+    }
+    const host = u.hostname.toLowerCase();
+    return FILECRYPT_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
+  } catch {
+    return false;
   }
 }
 
-ensureBaseAndAdRules();
-chrome.runtime.onStartup.addListener(ensureBaseAndAdRules);
-chrome.runtime.onInstalled.addListener(ensureBaseAndAdRules);
+async function ensureBaseAndAdRules(forceRebuild = false) {
+  if (baseRulesPromise && !forceRebuild) {
+    return baseRulesPromise;
+  }
+
+  const run = (async () => {
+    try {
+      const expectedIds = [
+        RULE_ID_BASE_UNFRAME,
+        ...AD_KEYWORDS.map((_, idx) => AD_RULE_BASE_ID + idx)
+      ];
+
+      // Avoid tearing down & re-adding live DNR rules on every 30s MV3 SW wake
+      if (!forceRebuild) {
+        const existingRules = await chrome.declarativeNetRequest.getSessionRules();
+        const existingIdSet = new Set(existingRules.map((r) => r.id));
+        const allPresent = expectedIds.every((id) => existingIdSet.has(id));
+        if (allPresent) return;
+      }
+
+      const addRules = [
+        {
+          id: RULE_ID_BASE_UNFRAME,
+          priority: 50,
+          action: {
+            type: 'modifyHeaders',
+            requestHeaders: [
+              { header: 'Sec-Fetch-Mode', operation: 'set', value: 'navigate' },
+              { header: 'Sec-Fetch-Dest', operation: 'set', value: 'document' },
+              { header: 'Sec-Fetch-Site', operation: 'set', value: 'same-origin' },
+              { header: 'Sec-Fetch-User', operation: 'set', value: '?1' },
+              { header: 'Upgrade-Insecure-Requests', operation: 'set', value: '1' }
+            ],
+            responseHeaders: [
+              { header: 'x-frame-options', operation: 'remove' },
+              { header: 'content-security-policy', operation: 'remove' },
+              { header: 'cross-origin-opener-policy', operation: 'remove' },
+              { header: 'cross-origin-embedder-policy', operation: 'remove' },
+              { header: 'cross-origin-resource-policy', operation: 'remove' }
+            ]
+          },
+          condition: {
+            regexFilter: '^https?://([a-z0-9-]+\\.)*filecrypt\\.[a-z]+/(Link|Go)/',
+            resourceTypes: ['sub_frame']
+          }
+        },
+        ...AD_KEYWORDS.map((kw, idx) => ({
+          id: AD_RULE_BASE_ID + idx,
+          priority: 300,
+          action: { type: 'block' },
+          condition: {
+            urlFilter: `*${kw}*`,
+            initiatorDomains: FILECRYPT_DOMAINS
+          }
+        }))
+      ];
+
+      await chrome.declarativeNetRequest.updateSessionRules({
+        removeRuleIds: expectedIds,
+        addRules: addRules
+      });
+    } catch (err) {
+      baseRulesPromise = null;
+      console.error('[FC-BG] Base/Ad DNR rule error:', err);
+    }
+  })();
+
+  baseRulesPromise = run;
+  return run;
+}
+
+async function injectIntoTab(tabId, tabUrl) {
+  if (!Number.isInteger(tabId) || tabId < 0 || injectingTabs.has(tabId)) return;
+  if (tabUrl && !isInjectableFilecryptUrl(tabUrl)) return;
+
+  injectingTabs.add(tabId);
+  try {
+    // Ping first: if an active content.js is already mounted (e.g., SW woke from idle), skip
+    try {
+      const pong = await chrome.tabs.sendMessage(tabId, { type: 'FC_PING' });
+      if (pong && pong.ok && pong.active) {
+        return;
+      }
+    } catch {
+      // No active receiver in this tab — proceed with live injection
+    }
+
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['page-shield.js'],
+      world: 'MAIN'
+    });
+
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['content.js'],
+      world: 'ISOLATED'
+    });
+  } catch {
+    // Tab closed, navigated away, discarded, or restricted
+  } finally {
+    injectingTabs.delete(tabId);
+  }
+}
+
+async function injectIntoExistingTabs() {
+  try {
+    const tabs = await chrome.tabs.query({ url: FILECRYPT_URL_PATTERNS });
+    await Promise.allSettled(
+      tabs
+        .filter((tab) => tab && Number.isInteger(tab.id) && !tab.discarded && isInjectableFilecryptUrl(tab.url))
+        .map((tab) => injectIntoTab(tab.id, tab.url))
+    );
+  } catch (err) {
+    console.error('[FC-BG] Existing tab injection error:', err);
+  }
+}
+
+function cleanupJobsForTab(targetTabId) {
+  if (!Number.isInteger(targetTabId) || targetTabId < 0) return;
+  const removeRuleIds = [];
+  for (const [jobId, job] of activeJobs.entries()) {
+    if (job.tabId !== targetTabId) continue;
+    activeJobs.delete(jobId);
+    if (job.ruleId) removeRuleIds.push(job.ruleId);
+    if (Array.isArray(job.waiters) && job.waiters.length > 0) {
+      const waiters = job.waiters;
+      job.waiters = [];
+      for (const w of waiters) {
+        try {
+          w({ url: null, reason: 'Cancelled', logs: job.logs });
+        } catch { }
+      }
+    }
+  }
+  if (removeRuleIds.length > 0) {
+    chrome.declarativeNetRequest
+      .updateSessionRules({ removeRuleIds })
+      .catch(() => { });
+  }
+}
+
+async function bootBackground(forceRebuildRules = false) {
+  await ensureBaseAndAdRules(forceRebuildRules);
+  await injectIntoExistingTabs();
+}
+
+bootBackground(false);
+chrome.runtime.onStartup.addListener(() => bootBackground(false));
+chrome.runtime.onInstalled.addListener(() => bootBackground(true));
+
+// Catch BFCache restores of Filecrypt tabs opened while the extension was OFF
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.status !== 'complete') return;
+  if (!tab || tab.discarded || !isInjectableFilecryptUrl(tab.url)) return;
+  injectIntoTab(tabId, tab.url);
+});
+
+// Lifecycle port for instant disable detection in open tabs
+chrome.runtime.onConnect.addListener((port) => {
+  if (port && port.name === 'fc-lifecycle') {
+    port.onDisconnect.addListener(() => {
+      // Passive; active job cleanup happens on CANCEL_TAB_JOBS or tabs.onRemoved
+    });
+  }
+});
+
+// Clean up any orphaned jobs & DNR rules when a tab closes mid-decryption
+chrome.tabs.onRemoved.addListener((closedTabId) => {
+  cleanupJobsForTab(closedTabId);
+});
 
 function isExternalHostUrl(candidate) {
   if (!candidate) return false;
@@ -339,10 +485,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       done = true;
       clearTimeout(timer);
       sendResponse({
-        ok: true,
-        url: res.url,
-        reason: res.reason,
-        logs: res.logs
+        ok: Boolean(res && res.url),
+        url: res ? res.url : null,
+        reason: res ? res.reason : 'Cancelled',
+        logs: res ? res.logs : job.logs
       });
     });
     return true;
@@ -358,6 +504,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         .catch(() => { });
     }
     sendResponse({ ok: true, logs });
+    return false;
+  }
+
+  if (msg && msg.type === 'CANCEL_TAB_JOBS') {
+    cleanupJobsForTab(tabId);
+    sendResponse({ ok: true });
     return false;
   }
 });

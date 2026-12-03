@@ -28,6 +28,34 @@
         return;
     }
 
+    const INSTANCE_ID = `fc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+    // Synchronously tear down any previous instance before touching the DOM (eliminates reload races)
+    document.dispatchEvent(new CustomEvent('fc-force-teardown', { detail: { newInstanceId: INSTANCE_ID } }));
+
+    let isTornDown = false;
+    const abortController = new AbortController();
+    const teardownCallbacks = [];
+    let initTimerId = null;
+    let heartbeatTimerId = null;
+    let lifecyclePort = null;
+    let styleEl = null;
+
+    function setShieldActive(active) {
+        try {
+            if (document.documentElement) {
+                if (active) {
+                    document.documentElement.dataset.fcShieldActive = 'true';
+                } else {
+                    delete document.documentElement.dataset.fcShieldActive;
+                }
+            }
+            document.dispatchEvent(new CustomEvent('fc-shield-toggle', { detail: { active: Boolean(active) } }));
+        } catch (e) { }
+    }
+
+    setShieldActive(true);
+
     const DEFAULT_SETTINGS = {
         concurrency: 2,            // Default 2x (Max 4x) to avoid rate limits
         autoDecryptOnSelect: true, // Auto-decrypt when user selects a host from dropdown
@@ -83,7 +111,7 @@
 
     function loadSettings() {
         return new Promise((resolve) => {
-            if (!isExtensionContextValid()) {
+            if (isTornDown || !isExtensionContextValid()) {
                 resolve(settings);
                 return;
             }
@@ -111,6 +139,7 @@
     }
 
     function saveSettings(feedbackMsg) {
+        if (isTornDown) return;
         settings = normalizeSettings(settings);
         if (isExtensionContextValid()) {
             try {
@@ -126,22 +155,157 @@
         }
     }
 
+    const onStorageChanged = (changes, areaName) => {
+        if (isTornDown || !isExtensionContextValid() || areaName !== 'local' || !changes || !('fc_settings' in changes)) {
+            return;
+        }
+        const prevSettings = { ...settings };
+        const nextSettings = normalizeSettings(changes.fc_settings.newValue);
+        if (!hasSettingsDiff(prevSettings, nextSettings)) {
+            return;
+        }
+        settings = nextSettings;
+        if (typeof onSettingsExternalSync === 'function') {
+            onSettingsExternalSync(prevSettings, nextSettings);
+        }
+    };
+
+    const onRuntimeMessage = (msg, sender, sendResponse) => {
+        if (!msg || isTornDown) return false;
+        if (msg.type === 'FC_PING') {
+            sendResponse({ ok: true, active: !isTornDown, instanceId: INSTANCE_ID });
+            return false;
+        }
+        if (msg.type === 'FC_DEACTIVATE') {
+            teardownDecryptor();
+            sendResponse({ ok: true });
+            return false;
+        }
+        return false;
+    };
+
+    function teardownDecryptor() {
+        if (isTornDown) return;
+        isTornDown = true;
+
+        // If deactivated while context is still valid (e.g., popup toggle), cancel in-flight BG jobs & DNR rules
+        if (isExtensionContextValid()) {
+            try {
+                chrome.runtime.sendMessage({ type: 'CANCEL_TAB_JOBS' }, () => {
+                    try { void (chrome.runtime && chrome.runtime.lastError); } catch (e) { }
+                });
+            } catch (e) { }
+        }
+
+        if (initTimerId !== null) {
+            clearTimeout(initTimerId);
+            initTimerId = null;
+        }
+        if (heartbeatTimerId !== null) {
+            clearInterval(heartbeatTimerId);
+            heartbeatTimerId = null;
+        }
+        if (toastAnimFrame) {
+            cancelAnimationFrame(toastAnimFrame);
+            toastAnimFrame = null;
+        }
+
+        abortController.abort();
+
+        try {
+            if (lifecyclePort) {
+                lifecyclePort.disconnect();
+                lifecyclePort = null;
+            }
+        } catch (e) { }
+
+        try {
+            if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
+                chrome.storage.onChanged.removeListener(onStorageChanged);
+            }
+        } catch (e) { }
+
+        try {
+            if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
+                chrome.runtime.onMessage.removeListener(onRuntimeMessage);
+            }
+        } catch (e) { }
+
+        while (teardownCallbacks.length > 0) {
+            const fn = teardownCallbacks.pop();
+            try { fn(); } catch (e) { }
+        }
+
+        document.querySelectorAll('iframe.fc-resolver-iframe').forEach((ifr) => {
+            try {
+                ifr.src = 'about:blank';
+                ifr.remove();
+            } catch (e) { }
+        });
+
+        const overlay = document.getElementById('fc-captcha-overlay');
+        if (overlay) overlay.remove();
+
+        const toast = document.getElementById('fc-float-toast');
+        if (toast) toast.remove();
+
+        const toolbarEl = document.getElementById('fc-native-toolbar');
+        if (toolbarEl) toolbarEl.remove();
+
+        document.querySelectorAll('.fc-orig-hidden').forEach((el) => {
+            el.classList.remove('fc-orig-hidden');
+        });
+        document.querySelectorAll('.fc-hidden-row').forEach((el) => {
+            el.classList.remove('fc-hidden-row');
+        });
+
+        if (styleEl && styleEl.parentNode) {
+            styleEl.remove();
+        }
+        const staleStyle = document.getElementById('fc-decryptor-styles');
+        if (staleStyle) staleStyle.remove();
+
+        setShieldActive(false);
+    }
+
+    function checkContextAlive() {
+        if (!isTornDown && !isExtensionContextValid()) {
+            teardownDecryptor();
+        }
+    }
+
+    document.addEventListener('fc-force-teardown', (e) => {
+        if (!isTornDown && e && e.detail && e.detail.newInstanceId !== INSTANCE_ID) {
+            teardownDecryptor();
+        }
+    }, { signal: abortController.signal });
+
+    window.addEventListener('focus', checkContextAlive, { signal: abortController.signal });
+    window.addEventListener('pageshow', checkContextAlive, { signal: abortController.signal });
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) checkContextAlive();
+    }, { signal: abortController.signal });
+
+    heartbeatTimerId = setInterval(checkContextAlive, 350);
+
     if (isExtensionContextValid()) {
         try {
             if (chrome.storage && chrome.storage.onChanged) {
-                chrome.storage.onChanged.addListener((changes, areaName) => {
-                    if (!isExtensionContextValid() || areaName !== 'local' || !changes || !('fc_settings' in changes)) {
-                        return;
-                    }
-                    const prevSettings = { ...settings };
-                    const nextSettings = normalizeSettings(changes.fc_settings.newValue);
-                    if (!hasSettingsDiff(prevSettings, nextSettings)) {
-                        return;
-                    }
-                    settings = nextSettings;
-                    if (typeof onSettingsExternalSync === 'function') {
-                        onSettingsExternalSync(prevSettings, nextSettings);
-                    }
+                chrome.storage.onChanged.addListener(onStorageChanged);
+            }
+        } catch (e) { }
+        try {
+            if (chrome.runtime && chrome.runtime.onMessage) {
+                chrome.runtime.onMessage.addListener(onRuntimeMessage);
+            }
+        } catch (e) { }
+        try {
+            if (chrome.runtime && chrome.runtime.connect) {
+                lifecyclePort = chrome.runtime.connect({ name: 'fc-lifecycle' });
+                lifecyclePort.onDisconnect.addListener(() => {
+                    lifecyclePort = null;
+                    // Only tear down if context is actually invalidated (never on 30s MV3 SW idle)
+                    checkContextAlive();
                 });
             }
         } catch (e) { }
@@ -149,6 +313,8 @@
 
     // Unified 5-Second Notification Card (1px border + 4px left border + bottom progress bar + [✕])
     function showToast(title, subtitle = '', type = 'info', durationMs = 5000) {
+        if (isTornDown || !document.body) return;
+
         if (
             (subtitle === 'success' || subtitle === 'info' || subtitle === 'warn') &&
             arguments.length === 2
@@ -221,6 +387,10 @@
         };
 
         const tick = (now) => {
+            if (isTornDown) {
+                toastAnimFrame = null;
+                return;
+            }
             const totalElapsed = isPaused
                 ? elapsedBeforePause
                 : elapsedBeforePause + (now - lastStart);
@@ -265,10 +435,18 @@
     }
 
     // ------------------------------------------------------------------------
-    // 1. INJECTED STYLES
+    // 1. INJECTED STYLES (mounted safely in mountWhenReady())
     // ------------------------------------------------------------------------
     const style = document.createElement('style');
+    style.id = 'fc-decryptor-styles';
+    styleEl = style;
     style.textContent = `
+        .fc-orig-hidden {
+            display: none !important;
+        }
+        tr.fc-hidden-row {
+            display: none !important;
+        }
         html, body, #page, .content.big, .box.small {
             background-color: #0b0f17 !important;
             color: #f1f5f9 !important;
@@ -391,7 +569,7 @@
             filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5)) !important;
         }
 
-        td.action-cell {
+        td.fc-action-cell {
             position: relative !important;
             padding: 6px 10px !important;
             white-space: nowrap !important;
@@ -1058,7 +1236,6 @@
             to { transform: rotate(360deg); }
         }
     `;
-    document.head.appendChild(style);
 
     // ------------------------------------------------------------------------
     // 2. FLOATING CAPTCHA OVERLAY BANNER
@@ -1066,15 +1243,16 @@
     let captchaOverlayDismissed = false;
 
     function renderCaptchaWaitingBox() {
-        if (captchaOverlayDismissed || document.getElementById('fc-captcha-overlay')) return;
+        if (isTornDown || !document.body || captchaOverlayDismissed || document.getElementById('fc-captcha-overlay')) return;
         const isCaptchaPage = !!document.querySelector('form#cform, .protection') ||
             (document.body && document.body.innerText.includes('Security Check'));
         if (!isCaptchaPage) return;
 
+        // Non-destructively hide trap ads on Captcha page so teardown restores them cleanly
         document.querySelectorAll('a[href*="/Link/"], a[target="_blank"]').forEach(a => {
             const href = (a.getAttribute('href') || '').toLowerCase();
             if (!href.includes('cutcaptcha') && !href.includes('cloudflare')) {
-                a.remove();
+                a.classList.add('fc-orig-hidden');
             }
         });
 
@@ -1090,10 +1268,13 @@
         `;
         document.body.appendChild(overlay);
 
-        document.getElementById('fc-captcha-close').addEventListener('click', () => {
-            captchaOverlayDismissed = true;
-            overlay.remove();
-        });
+        const closeEl = document.getElementById('fc-captcha-close');
+        if (closeEl) {
+            closeEl.addEventListener('click', () => {
+                captchaOverlayDismissed = true;
+                overlay.remove();
+            });
+        }
     }
 
     function removeCaptchaWaitingBox() {
@@ -1102,24 +1283,34 @@
     }
 
     // ------------------------------------------------------------------------
-    // 3. INITIALIZATION LOOP
+    // 3. INITIALIZATION LOOP (MULTI-TABLE SAFE)
     // ------------------------------------------------------------------------
+    function findDownloadTable() {
+        const candidates = document.querySelectorAll('.window.container table, .box.small table, table');
+        for (let i = 0; i < candidates.length; i++) {
+            const tbl = candidates[i];
+            if (tbl.querySelector('td.status, td[title], a[href*="/Link/"], a.button.download, button.download')) {
+                return tbl;
+            }
+        }
+        return null;
+    }
+
     async function initTracker() {
-        if (!isExtensionContextValid()) {
+        if (isTornDown || !isExtensionContextValid()) {
             return;
         }
 
-        const targetTable = document.querySelector('.window.container table, .box.small table, table');
-        const hasDownloadRows = targetTable && targetTable.querySelector('td.status, td[title], a[href*="/Link/"], a.button.download, button.download');
-
-        if (!hasDownloadRows) {
+        const targetTable = findDownloadTable();
+        if (!targetTable) {
             renderCaptchaWaitingBox();
-            setTimeout(initTracker, 350);
+            initTimerId = setTimeout(initTracker, 350);
             return;
         }
 
+        initTimerId = null;
         await loadSettings();
-        if (!isExtensionContextValid()) {
+        if (isTornDown || !isExtensionContextValid()) {
             return;
         }
 
@@ -1128,18 +1319,57 @@
         targetTable.dataset.fcInitialized = 'true';
         startScript(targetTable);
     }
-
     // ------------------------------------------------------------------------
     // 4. MAIN CONTAINER ENGINE
     // ------------------------------------------------------------------------
     function startScript(targetTable) {
+        if (isTornDown) return;
+
         const MAX_RETRIES = 3;
         const MAX_AUTO_RETRY_PASSES = 2;
+        const RESOLVED_CACHE_KEY = `fc_resolved_cache:${window.location.pathname}${window.location.search}`;
+        const modifiedActionCells = [];
 
+        function loadResolvedCache() {
+            try {
+                const raw = sessionStorage.getItem(RESOLVED_CACHE_KEY);
+                const parsed = raw ? JSON.parse(raw) : {};
+                return parsed && typeof parsed === 'object' ? parsed : {};
+            } catch (e) {
+                return {};
+            }
+        }
+
+        function saveResolvedCacheEntry(rawHref, finalUrl) {
+            if (!rawHref || !finalUrl) return;
+            try {
+                const cache = loadResolvedCache();
+                cache[rawHref] = finalUrl;
+                sessionStorage.setItem(RESOLVED_CACHE_KEY, JSON.stringify(cache));
+            } catch (e) { }
+        }
+
+        function removeResolvedCacheEntries(rawHrefs) {
+            try {
+                const cache = loadResolvedCache();
+                let changed = false;
+                rawHrefs.forEach((href) => {
+                    if (href in cache) {
+                        delete cache[href];
+                        changed = true;
+                    }
+                });
+                if (changed) {
+                    sessionStorage.setItem(RESOLVED_CACHE_KEY, JSON.stringify(cache));
+                }
+            } catch (e) { }
+        }
+
+        // Non-destructively hide non-download rows so turning OFF restores them identically
         targetTable.querySelectorAll('tbody tr, tr').forEach(row => {
             const hasDownloadAction = row.querySelector('a[href*="/Link/"], a.button.download, button.download');
             if (!hasDownloadAction && row.querySelector('td')) {
-                row.remove();
+                row.classList.add('fc-hidden-row');
             }
         });
 
@@ -1217,14 +1447,30 @@
         function applyShapeStatusIcon(row, online) {
             const statusTd = row.querySelector('td.status');
             if (!statusTd) return;
+            Array.from(statusTd.children).forEach(ch => {
+                if (!ch.classList.contains('fc-injected')) {
+                    ch.classList.add('fc-orig-hidden');
+                }
+            });
             if (online) {
-                statusTd.innerHTML = `<span class="fc-icon-online" title="Online"></span>`;
+                const dot = document.createElement('span');
+                dot.className = 'fc-icon-online fc-injected';
+                dot.title = 'Online';
+                statusTd.appendChild(dot);
             } else {
-                statusTd.innerHTML = `
-                    <svg class="fc-icon-offline" viewBox="0 0 16 16" title="Offline">
-                        <polygon points="8,1.5 15,14.5 1,14.5" fill="#ef4444" stroke="rgba(0,0,0,0.35)" stroke-width="1" stroke-linejoin="round"/>
-                    </svg>
-                `;
+                const svgNS = 'http://www.w3.org/2000/svg';
+                const svg = document.createElementNS(svgNS, 'svg');
+                svg.setAttribute('class', 'fc-icon-offline fc-injected');
+                svg.setAttribute('viewBox', '0 0 16 16');
+                svg.setAttribute('title', 'Offline');
+                const poly = document.createElementNS(svgNS, 'polygon');
+                poly.setAttribute('points', '8,1.5 15,14.5 1,14.5');
+                poly.setAttribute('fill', '#ef4444');
+                poly.setAttribute('stroke', 'rgba(0,0,0,0.35)');
+                poly.setAttribute('stroke-width', '1');
+                poly.setAttribute('stroke-linejoin', 'round');
+                svg.appendChild(poly);
+                statusTd.appendChild(svg);
             }
         }
 
@@ -1263,6 +1509,7 @@
         let lastEpisodeKey = '';
 
         validRows.forEach((row, idx) => {
+            if (row.classList.contains('fc-hidden-row')) return;
             const linkElem = row.querySelector('a[href*="/Link/"], a.button.download, button.download');
             if (!linkElem) return;
 
@@ -1298,12 +1545,12 @@
             applyShapeStatusIcon(row, online);
 
             row.addEventListener('click', (e) => {
-                if (e.target.closest('a, button, select')) return;
+                if (isTornDown || e.target.closest('a, button, select')) return;
                 document.querySelectorAll('tr.fc-row-pinned').forEach(r => {
                     if (r !== row) r.classList.remove('fc-row-pinned');
                 });
                 row.classList.toggle('fc-row-pinned');
-            });
+            }, { signal: abortController.signal });
 
             const host = parseHostFromRow(row);
             const displayName = cleanHostName(host);
@@ -1318,12 +1565,19 @@
                 };
             }
 
+            // Non-destructively hide native Download button/link so native DOM & JS listeners survive teardown
             const cell = linkElem.closest('td');
-            cell.className = 'action-cell';
-            cell.innerHTML = '';
+            const origClass = cell.getAttribute('class');
+            modifiedActionCells.push({ cell, origClass });
+            Array.from(cell.children).forEach(ch => {
+                if (!ch.classList.contains('fc-injected')) {
+                    ch.classList.add('fc-orig-hidden');
+                }
+            });
+            cell.classList.add('fc-action-cell');
 
             const mainBtn = document.createElement('a');
-            mainBtn.className = 'fc-btn-base fc-main-btn';
+            mainBtn.className = 'fc-btn-base fc-main-btn fc-injected';
             mainBtn.style.background = hostRegistry[host].color;
             mainBtn.innerHTML = `
                 <span class="fc-dl-top">Download</span>
@@ -1334,7 +1588,7 @@
             cell.appendChild(mainBtn);
 
             const sideSlot = document.createElement('div');
-            sideSlot.className = 'fc-side-slot';
+            sideSlot.className = 'fc-side-slot fc-injected';
             cell.appendChild(sideSlot);
 
             const itemObj = {
@@ -1355,12 +1609,14 @@
             };
 
             mainBtn.addEventListener('click', () => {
+                if (isTornDown) return;
                 if (!itemObj.finalUrl && !itemObj.isResolving) {
                     itemObj.autoRetriesLeft = MAX_AUTO_RETRY_PASSES;
                     enqueueTasks([itemObj]);
                 }
             });
             mainBtn.addEventListener('auxclick', (e) => {
+                if (isTornDown) return;
                 if (e.button === 1 && !itemObj.finalUrl && !itemObj.isResolving) {
                     itemObj.autoRetriesLeft = MAX_AUTO_RETRY_PASSES;
                     enqueueTasks([itemObj]);
@@ -1380,6 +1636,9 @@
         // --------------------------------------------------------------------
         // 5. TOP TOOLBAR
         // --------------------------------------------------------------------
+        const staleToolbar = document.getElementById('fc-native-toolbar');
+        if (staleToolbar) staleToolbar.remove();
+
         const toolbar = document.createElement('div');
         toolbar.id = 'fc-native-toolbar';
         toolbar.innerHTML = `
@@ -1518,6 +1777,7 @@
         }
 
         function syncSettingsUI() {
+            if (isTornDown) return;
             setConcurrency.value = String(settings.concurrency || 2);
             setAutoSelect.classList.toggle('on', Boolean(settings.autoDecryptOnSelect));
             setCnl.classList.toggle('on', Boolean(settings.instantCnl));
@@ -1562,6 +1822,7 @@
         syncSettingsUI();
 
         onSettingsExternalSync = (prevSettings, nextSettings) => {
+            if (isTornDown) return;
             syncSettingsUI();
             if (prevSettings.instantCnl !== nextSettings.instantCnl) {
                 handleCnlToggleChange();
@@ -1584,7 +1845,7 @@
                 settingsPopover.classList.remove('open');
                 settingsBtn.classList.remove('active');
             }
-        });
+        }, { signal: abortController.signal });
 
         setConcurrency.addEventListener('change', () => {
             settings.concurrency = Math.min(4, Math.max(1, parseInt(setConcurrency.value, 10) || 2));
@@ -1645,7 +1906,7 @@
                 restoreDefaultsBtn.classList.remove('is-holding');
                 setRestoreBarScale(0);
                 syncSettingsUI();
-                if (wasShortClick && !restoreHoldTriggered) {
+                if (!isTornDown && wasShortClick && !restoreHoldTriggered) {
                     showToast(
                         'Hold to Restore Defaults',
                         'Click and hold "↺ Restore Default Settings" for 2 seconds to reset all settings.',
@@ -1657,7 +1918,10 @@
         }
 
         function tickRestoreHold() {
-            if (!isHoldingRestore) return;
+            if (isTornDown || !isHoldingRestore) {
+                restoreHoldAnim = null;
+                return;
+            }
             const elapsed = performance.now() - restoreHoldStart;
             const ratio = Math.min(1, elapsed / RESTORE_HOLD_MS);
             setRestoreBarScale(ratio);
@@ -1675,6 +1939,7 @@
                 saveSettings();
 
                 setTimeout(() => {
+                    if (isTornDown) return;
                     restoreFeedbackLockUntil = 0;
                     syncSettingsUI();
                 }, 1600);
@@ -1700,7 +1965,7 @@
         }
 
         restoreDefaultsBtn.addEventListener('pointerdown', (e) => {
-            if (e.button !== 0) return;
+            if (isTornDown || e.button !== 0) return;
             if (restoreDefaultsBtn.dataset.state === 'modified') {
                 isHoldingRestore = true;
                 restoreHoldTriggered = false;
@@ -1735,7 +2000,7 @@
         }
 
         async function checkExtensionUpdate(forceCheck = false) {
-            if (!settings.checkForUpdates || !isExtensionContextValid()) return;
+            if (isTornDown || !settings.checkForUpdates || !isExtensionContextValid()) return;
             let localVer = '1.0.0';
             try {
                 if (chrome.runtime && chrome.runtime.getManifest) {
@@ -1748,7 +2013,7 @@
             const CACHE_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
 
             const applyUpdateBanner = (remoteVer, announceToast) => {
-                if (!isNewerSemver(localVer, remoteVer)) return;
+                if (isTornDown || !isNewerSemver(localVer, remoteVer)) return;
                 const releaseUrl = `https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases/tag/ext-v${remoteVer}`;
                 updatePill.href = releaseUrl;
                 updatePill.textContent = `★ Update v${remoteVer} ↗`;
@@ -1782,6 +2047,7 @@
                             resolve(null);
                         }
                     });
+                    if (isTornDown) return;
                     const info = cached && cached[CACHE_KEY];
                     if (info && info.checkedAt && (Date.now() - info.checkedAt < CACHE_TTL_MS)) {
                         if (info.latestVersion) {
@@ -1795,8 +2061,9 @@
                     'https://raw.githubusercontent.com/ArvindSaini978/Filecrypt-Decryptor/master/browser-extension/manifest.json',
                     { cache: 'no-store' }
                 );
-                if (!res.ok) return;
+                if (isTornDown || !res.ok) return;
                 const remoteManifest = await res.json();
+                if (isTornDown) return;
                 const remoteVer = (remoteManifest && remoteManifest.version) ? String(remoteManifest.version).trim() : '';
                 if (!remoteVer) return;
 
@@ -1826,6 +2093,7 @@
             debugCopyBtn.textContent = '✓ Log Copied!';
             showToast('Debug Log Copied', `Copied ${debugEntries.length} sanitized log entries to clipboard.`, 'success', 5000);
             setTimeout(() => {
+                if (isTornDown) return;
                 debugCopyBtn.textContent = `📋 Copy Log (${debugEntries.length})`;
             }, 1500);
         });
@@ -1858,6 +2126,7 @@
         // 6. ROW BUTTON RENDERERS
         // --------------------------------------------------------------------
         function renderSingleDecryptBtn(task) {
+            if (isTornDown) return;
             task.sideSlot.innerHTML = '';
             const decBtn = document.createElement('button');
             decBtn.type = 'button';
@@ -1867,7 +2136,7 @@
             decBtn.addEventListener('click', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                if (task.isResolving || task.finalUrl) return;
+                if (isTornDown || task.isResolving || task.finalUrl) return;
                 task.autoRetriesLeft = MAX_AUTO_RETRY_PASSES;
                 enqueueTasks([task]);
             });
@@ -1875,6 +2144,7 @@
         }
 
         function resetTaskToPending(task, forceManual = false) {
+            if (isTornDown) return;
             if (task.finalUrl) {
                 hostRegistry[task.host].completed = Math.max(0, hostRegistry[task.host].completed - 1);
             }
@@ -1893,13 +2163,18 @@
             renderSingleDecryptBtn(task);
         }
 
-        function applySuccessToTask(task, finalUrl) {
+        function applySuccessToTask(task, finalUrl, persistToCache = false) {
+            if (isTornDown) return;
             if (!task.finalUrl) {
                 hostRegistry[task.host].completed++;
             }
             task.finalUrl = task.host.includes('pixeldrain') ? finalUrl.split('#')[0] : finalUrl;
             task.isFailed = false;
             task.autoRetriesLeft = 0;
+
+            if (persistToCache) {
+                saveResolvedCacheEntry(task.rawHref, task.finalUrl);
+            }
 
             task.mainBtn.classList.remove('fc-main-resolving');
             task.mainBtn.href = task.finalUrl;
@@ -1919,10 +2194,12 @@
             singleCopy.addEventListener('click', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
+                if (isTornDown) return;
                 copyTextToClipboard(task.finalUrl);
                 singleCopy.classList.add('copied');
                 singleCopy.textContent = '✓ Copied';
                 setTimeout(() => {
+                    if (isTornDown) return;
                     singleCopy.classList.remove('copied');
                     singleCopy.textContent = '📋 Copy';
                 }, 1500);
@@ -1935,14 +2212,14 @@
         // --------------------------------------------------------------------
         function sendBgMessage(payload) {
             return new Promise((resolve) => {
-                if (!isExtensionContextValid()) {
+                if (isTornDown || !isExtensionContextValid()) {
                     resolve({ ok: false, error: 'Extension context invalidated' });
                     return;
                 }
                 try {
                     chrome.runtime.sendMessage(payload, (res) => {
                         try {
-                            if (!isExtensionContextValid()) {
+                            if (isTornDown || !isExtensionContextValid()) {
                                 resolve({ ok: false, error: 'Extension context invalidated' });
                                 return;
                             }
@@ -1962,6 +2239,7 @@
         }
 
         async function resolveLinkInvisibleParallel(task) {
+            if (isTornDown) return null;
             if (settings.instantCnl && task.cnlUrl && !task.forceManualOnce) {
                 return task.cnlUrl;
             }
@@ -1975,6 +2253,7 @@
                 jobId,
                 linkUrl
             });
+            if (isTornDown) return null;
 
             try {
                 let goUrl = null;
@@ -1984,7 +2263,9 @@
                         credentials: 'include',
                         referrer: window.location.href
                     });
+                    if (isTornDown) return null;
                     const html1 = await res1.text();
+                    if (isTornDown) return null;
                     const goMatch = html1.match(/(?:https?:\/\/[^'"\s]+)?\/Go\/[A-Za-z0-9]+\.html/i);
                     if (goMatch) {
                         goUrl = new URL(goMatch[0], window.location.origin).href;
@@ -1994,6 +2275,8 @@
                     dlog('STEP1_ERR', `Row #${task.rowIndex} /Link/ fetch error: ${err1.message}`);
                 }
 
+                if (isTornDown) return null;
+
                 if (goUrl) {
                     await sendBgMessage({
                         type: 'BIND_GO_URL',
@@ -2001,6 +2284,7 @@
                         goUrl,
                         refererUrl: linkUrl
                     });
+                    if (isTornDown) return null;
 
                     try {
                         await fetch(goUrl, {
@@ -2010,11 +2294,13 @@
                             referrer: linkUrl,
                             cache: 'no-store'
                         });
+                        if (isTornDown) return null;
                         const resA = await sendBgMessage({
                             type: 'WAIT_JOB_RESULT',
                             jobId,
                             timeoutMs: 250
                         });
+                        if (isTornDown) return null;
                         if (resA && resA.ok && resA.url) {
                             dlog('STEP2A_OK', `Row #${task.rowIndex} resolved via fast fetch 302`);
                             return resA.url;
@@ -2022,8 +2308,11 @@
                     } catch (e) { }
                 }
 
+                if (isTornDown || !document.body) return null;
+
                 const iframeTarget = goUrl || linkUrl;
                 const iframe = document.createElement('iframe');
+                iframe.className = 'fc-resolver-iframe';
                 iframe.style.cssText = 'width:0!important;height:0!important;border:0!important;position:fixed!important;left:-9999px!important;top:-9999px!important;opacity:0!important;pointer-events:none!important;';
                 iframe.setAttribute('aria-hidden', 'true');
                 iframe.src = iframeTarget;
@@ -2035,6 +2324,7 @@
                         jobId,
                         timeoutMs: 6500
                     });
+                    if (isTornDown) return null;
                     if (resB && resB.ok && resB.url) {
                         dlog('STEP2B_OK', `Row #${task.rowIndex} resolved via hidden iframe`);
                         return resB.url;
@@ -2048,15 +2338,17 @@
 
                 return null;
             } finally {
-                const endRes = await sendBgMessage({ type: 'END_JOB', jobId });
-                if (endRes && endRes.logs && endRes.logs.length > 0) {
-                    dlog('JOB_TRACE', `Row #${task.rowIndex} webRequest trace`, endRes.logs);
+                if (!isTornDown && isExtensionContextValid()) {
+                    const endRes = await sendBgMessage({ type: 'END_JOB', jobId });
+                    if (!isTornDown && endRes && endRes.logs && endRes.logs.length > 0) {
+                        dlog('JOB_TRACE', `Row #${task.rowIndex} webRequest trace`, endRes.logs);
+                    }
                 }
             }
         }
 
         async function processTask(task) {
-            if (task.isResolving || task.finalUrl) return;
+            if (isTornDown || task.isResolving || task.finalUrl) return;
             task.isResolving = true;
             task.isFailed = false;
 
@@ -2076,18 +2368,22 @@
 
             let resolved = null;
             for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+                if (isTornDown) return;
                 resolved = await resolveLinkInvisibleParallel(task);
+                if (isTornDown) return;
                 if (resolved) break;
                 if (attempt < MAX_RETRIES) {
                     await new Promise(r => setTimeout(r, 500));
                 }
             }
 
+            if (isTornDown) return;
             task.isResolving = false;
             task.mainBtn.classList.remove('fc-main-resolving');
 
             if (resolved) {
-                applySuccessToTask(task, resolved);
+                const fromCnl = Boolean(settings.instantCnl && task.cnlUrl && resolved === task.cnlUrl);
+                applySuccessToTask(task, resolved, !fromCnl);
             } else {
                 task.isFailed = true;
                 task.mainBtn.innerHTML = `
@@ -2107,7 +2403,7 @@
                 retryBtn.addEventListener('click', (e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    if (task.isResolving || task.finalUrl) return;
+                    if (isTornDown || task.isResolving || task.finalUrl) return;
                     task.autoRetriesLeft = 0;
                     enqueueTasks([task]);
                 });
@@ -2124,14 +2420,16 @@
 
         async function queueWorker() {
             activeWorkers++;
-            while (globalQueue.length > 0) {
+            while (globalQueue.length > 0 && !isTornDown) {
                 const task = globalQueue.shift();
                 await processTask(task);
+                if (isTornDown) break;
                 if (globalQueue.length > 0) {
                     await new Promise(r => setTimeout(r, 60));
                 }
             }
             activeWorkers--;
+            if (isTornDown) return;
 
             Object.keys(hostRegistry).forEach(h => {
                 const hData = hostRegistry[h];
@@ -2156,6 +2454,7 @@
         }
 
         function enqueueTasks(taskList) {
+            if (isTornDown) return;
             const needsBgWorker = taskList.some(t => !(settings.instantCnl && t.cnlUrl && !t.forceManualOnce));
             if (needsBgWorker && !isExtensionContextValid()) {
                 showToast(
@@ -2190,6 +2489,7 @@
         }
 
         function runScopeQueue(selectedVal) {
+            if (isTornDown) return;
             const scopeTasks = getScopeTasks(selectedVal);
             let pendingItems = scopeTasks.filter(i => !i.finalUrl);
             if (settings.skipOffline) {
@@ -2216,7 +2516,10 @@
         }
 
         let isAutoRetrying = false;
+        let autoRetryTimerId = null;
+
         function checkAutoRetryPass() {
+            if (isTornDown) return;
             const isAnyRunning = Object.values(hostRegistry).some(h => h.isRunning) || allRowTasks.some(t => t.isResolving) || activeWorkers > 0;
             if (isAnyRunning || isAutoRetrying) return;
 
@@ -2231,7 +2534,9 @@
                 modeBadge.style.borderColor = '#eab308';
                 modeBadge.style.color = '#fef08a';
 
-                setTimeout(() => {
+                autoRetryTimerId = setTimeout(() => {
+                    autoRetryTimerId = null;
+                    if (isTornDown) return;
                     isAutoRetrying = false;
                     modeBadge.textContent = originalBadgeText;
                     enqueueTasks(eligibleTasks);
@@ -2268,6 +2573,7 @@
         }
 
         function updateToolbarState() {
+            if (isTornDown) return;
             const totalDoneAll = allRowTasks.filter(t => Boolean(t.finalUrl)).length;
             const optAll = document.getElementById('opt-host-__all__');
             if (optAll) {
@@ -2348,6 +2654,7 @@
         }
 
         function checkFailedTasks() {
+            if (isTornDown) return;
             const failedTasks = allRowTasks.filter(t => t.isFailed && !t.finalUrl && !t.isResolving);
             if (failedTasks.length > 0) {
                 retryAllBtn.style.setProperty('display', 'inline-flex', 'important');
@@ -2359,6 +2666,7 @@
         }
 
         hostSelect.addEventListener('change', () => {
+            if (isTornDown) return;
             copyFeedbackLockUntil = 0;
             updateToolbarState();
             if (settings.autoDecryptOnSelect && hostSelect.value !== '__all__') {
@@ -2388,7 +2696,7 @@
                 decryptBtn.classList.remove('is-holding');
                 setHoldBarScale(0);
                 updateToolbarState();
-                if (wasShortClick && !holdTriggered) {
+                if (!isTornDown && wasShortClick && !holdTriggered) {
                     showToast(
                         'Hold to Force Re-Decrypt',
                         'Click and hold the "✓ Decrypted" button for 2 seconds to re-decrypt fresh links.',
@@ -2400,7 +2708,10 @@
         }
 
         function tickHoldProgress() {
-            if (!isHoldingRedecrypt) return;
+            if (isTornDown || !isHoldingRedecrypt) {
+                holdAnimFrame = null;
+                return;
+            }
             const elapsed = performance.now() - holdStartTime;
             const ratio = Math.min(1, elapsed / HOLD_DURATION_MS);
             setHoldBarScale(ratio);
@@ -2412,6 +2723,7 @@
                 setHoldBarScale(0);
 
                 const scopeTasks = getScopeTasks(hostSelect.value);
+                removeResolvedCacheEntries(scopeTasks.map(t => t.rawHref));
                 scopeTasks.forEach(task => resetTaskToPending(task, true));
                 updateToolbarState();
                 showToast(
@@ -2427,7 +2739,7 @@
         }
 
         decryptBtn.addEventListener('pointerdown', (e) => {
-            if (e.button !== 0) return;
+            if (isTornDown || e.button !== 0) return;
             if (decryptBtn.dataset.state === 'completed') {
                 isHoldingRedecrypt = true;
                 holdTriggered = false;
@@ -2453,6 +2765,7 @@
         });
 
         decryptBtn.addEventListener('click', (e) => {
+            if (isTornDown) return;
             if (decryptBtn.dataset.state === 'ready') {
                 runScopeQueue(hostSelect.value);
             } else if (decryptBtn.dataset.state === 'completed') {
@@ -2461,6 +2774,7 @@
         });
 
         copyBtn.addEventListener('click', () => {
+            if (isTornDown) return;
             const urls = getSelectedScopeUrls();
             if (!urls.length) return;
             copyTextToClipboard(urls.join('\n'));
@@ -2473,12 +2787,14 @@
                 5000
             );
             setTimeout(() => {
+                if (isTornDown) return;
                 copyFeedbackLockUntil = 0;
                 updateToolbarState();
             }, 1600);
         });
 
         retryAllBtn.addEventListener('click', () => {
+            if (isTornDown) return;
             const failedTasks = allRowTasks.filter(t => t.isFailed && !t.finalUrl && !t.isResolving);
             if (failedTasks.length === 0) return;
             retryAllBtn.disabled = true;
@@ -2575,7 +2891,9 @@
             const seenBatch = new Set();
 
             for (const p of payloads) {
+                if (isTornDown) return 0;
                 const urls = await decryptCNLPayload(p.keyHex, p.cryptedB64);
+                if (isTornDown) return 0;
                 if (urls.length === 0) continue;
                 const batchSig = urls.join('\n');
                 if (seenBatch.has(batchSig)) continue;
@@ -2667,6 +2985,7 @@
         }
 
         function updateModeBadgeAndControls() {
+            if (isTornDown) return;
             const totalTasks = allRowTasks.length;
             const cnlBoundTasks = allRowTasks.filter(t => Boolean(t.cnlUrl)).length;
 
@@ -2692,6 +3011,7 @@
         }
 
         function handleCnlToggleChange() {
+            if (isTornDown) return;
             const hasAnyCnl = allRowTasks.some(t => Boolean(t.cnlUrl));
             if (!hasAnyCnl) {
                 updateModeBadgeAndControls();
@@ -2701,7 +3021,7 @@
             if (settings.instantCnl) {
                 allRowTasks.forEach(task => {
                     if (task.cnlUrl && !task.finalUrl) {
-                        applySuccessToTask(task, task.cnlUrl);
+                        applySuccessToTask(task, task.cnlUrl, false);
                     }
                 });
             } else {
@@ -2715,18 +3035,30 @@
         }
 
         async function startDecryptionSuite() {
+            if (isTornDown) return;
             modeBadge.textContent = 'Checking CNL...';
 
             try {
                 const boundCount = await extractAndBindCNLPayloads();
+                if (isTornDown) return;
                 if (boundCount > 0 && settings.instantCnl) {
                     allRowTasks.forEach(task => {
                         if (task.cnlUrl) {
-                            applySuccessToTask(task, task.cnlUrl);
+                            applySuccessToTask(task, task.cnlUrl, false);
                         }
                     });
                 }
             } catch (e) { }
+
+            if (isTornDown) return;
+
+            // Restore previously resolved manual links from per-tab sessionStorage (e.g., after OFF -> ON)
+            const cachedUrls = loadResolvedCache();
+            allRowTasks.forEach(task => {
+                if (!task.finalUrl && cachedUrls[task.rawHref]) {
+                    applySuccessToTask(task, cachedUrls[task.rawHref], false);
+                }
+            });
 
             updateModeBadgeAndControls();
         }
@@ -2750,8 +3082,60 @@
             document.body.removeChild(temp);
         }
 
+        // Register deterministic table/UI teardown so turning OFF reverts 100% to native Filecrypt
+        teardownCallbacks.push(() => {
+            globalQueue.length = 0;
+            isHoldingRedecrypt = false;
+            isHoldingRestore = false;
+            if (holdAnimFrame) {
+                cancelAnimationFrame(holdAnimFrame);
+                holdAnimFrame = null;
+            }
+            if (restoreHoldAnim) {
+                cancelAnimationFrame(restoreHoldAnim);
+                restoreHoldAnim = null;
+            }
+            if (autoRetryTimerId !== null) {
+                clearTimeout(autoRetryTimerId);
+                autoRetryTimerId = null;
+            }
+            onSettingsExternalSync = null;
+            if (toolbar && toolbar.parentNode) {
+                toolbar.remove();
+            }
+            targetTable.querySelectorAll('.fc-injected').forEach(el => el.remove());
+            modifiedActionCells.forEach(({ cell, origClass }) => {
+                cell.classList.remove('fc-action-cell');
+                if (origClass === null) {
+                    if (!cell.className.trim()) cell.removeAttribute('class');
+                } else {
+                    cell.setAttribute('class', origClass);
+                }
+            });
+            targetTable.querySelectorAll('.fc-orig-hidden').forEach(el => el.classList.remove('fc-orig-hidden'));
+            targetTable.querySelectorAll('tr').forEach(row => {
+                row.classList.remove('fc-episode-start', 'fc-row-offline', 'fc-row-pinned', 'fc-hidden-row');
+            });
+            delete targetTable.dataset.fcInitialized;
+        });
+
         startDecryptionSuite();
     }
 
-    initTracker();
+    function mountWhenReady() {
+        if (isTornDown || !isExtensionContextValid()) return;
+        const staleStyle = document.getElementById('fc-decryptor-styles');
+        if (staleStyle) staleStyle.remove();
+        const styleTarget = document.head || document.documentElement;
+        if (styleTarget) {
+            styleTarget.appendChild(style);
+        }
+        initTracker();
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', mountWhenReady, { once: true, signal: abortController.signal });
+    } else {
+        mountWhenReady();
+    }
 })();
