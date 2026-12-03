@@ -43,26 +43,54 @@
     let debugCopyBtn = null;
     let toastAnimFrame = null;
 
+    function isExtensionContextValid() {
+        try {
+            return Boolean(typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id);
+        } catch (e) {
+            return false;
+        }
+    }
+
     function loadSettings() {
         return new Promise((resolve) => {
-            if (chrome && chrome.storage && chrome.storage.local) {
-                chrome.storage.local.get(['fc_settings'], (res) => {
-                    if (res && res.fc_settings) {
-                        settings = { ...DEFAULT_SETTINGS, ...res.fc_settings };
-                        if (settings.concurrency > 4) settings.concurrency = 4;
-                        if (settings.concurrency < 1) settings.concurrency = 1;
-                    }
+            if (!isExtensionContextValid()) {
+                resolve(settings);
+                return;
+            }
+            try {
+                if (chrome.storage && chrome.storage.local) {
+                    chrome.storage.local.get(['fc_settings'], (res) => {
+                        try {
+                            if (chrome.runtime && chrome.runtime.lastError) {
+                                resolve(settings);
+                                return;
+                            }
+                            if (res && res.fc_settings) {
+                                settings = { ...DEFAULT_SETTINGS, ...res.fc_settings };
+                                if (settings.concurrency > 4) settings.concurrency = 4;
+                                if (settings.concurrency < 1) settings.concurrency = 1;
+                            }
+                        } catch (err) { }
+                        resolve(settings);
+                    });
+                } else {
                     resolve(settings);
-                });
-            } else {
+                }
+            } catch (e) {
                 resolve(settings);
             }
         });
     }
 
     function saveSettings(feedbackMsg) {
-        if (chrome && chrome.storage && chrome.storage.local) {
-            chrome.storage.local.set({ fc_settings: settings });
+        if (isExtensionContextValid()) {
+            try {
+                if (chrome.storage && chrome.storage.local) {
+                    chrome.storage.local.set({ fc_settings: settings }, () => {
+                        try { void (chrome.runtime && chrome.runtime.lastError); } catch (e) { }
+                    });
+                }
+            } catch (e) { }
         }
         if (feedbackMsg) {
             showToast('Setting Updated', feedbackMsg, 'success', 5000);
@@ -953,7 +981,9 @@
     // 3. INITIALIZATION LOOP
     // ------------------------------------------------------------------------
     async function initTracker() {
-        await loadSettings();
+        if (!isExtensionContextValid()) {
+            return;
+        }
 
         const targetTable = document.querySelector('.window.container table, .box.small table, table');
         const hasDownloadRows = targetTable && targetTable.querySelector('td.status, td[title], a[href*="/Link/"], a.button.download, button.download');
@@ -961,6 +991,11 @@
         if (!hasDownloadRows) {
             renderCaptchaWaitingBox();
             setTimeout(initTracker, 350);
+            return;
+        }
+
+        await loadSettings();
+        if (!isExtensionContextValid()) {
             return;
         }
 
@@ -1424,10 +1459,15 @@
         }
 
         async function checkExtensionUpdate(forceCheck = false) {
-            if (!settings.checkForUpdates) return;
-            const localVer = (chrome && chrome.runtime && chrome.runtime.getManifest)
-                ? chrome.runtime.getManifest().version
-                : '1.0.0';
+            if (!settings.checkForUpdates || !isExtensionContextValid()) return;
+            let localVer = '1.0.0';
+            try {
+                if (chrome.runtime && chrome.runtime.getManifest) {
+                    localVer = chrome.runtime.getManifest().version || '1.0.0';
+                }
+            } catch (e) {
+                return;
+            }
             const CACHE_KEY = 'fc_ext_update_cache';
             const CACHE_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
 
@@ -1448,8 +1488,24 @@
             };
 
             try {
-                if (!forceCheck && chrome && chrome.storage && chrome.storage.local) {
-                    const cached = await new Promise(r => chrome.storage.local.get([CACHE_KEY], r));
+                if (!forceCheck && isExtensionContextValid() && chrome.storage && chrome.storage.local) {
+                    const cached = await new Promise((resolve) => {
+                        try {
+                            chrome.storage.local.get([CACHE_KEY], (res) => {
+                                try {
+                                    if (chrome.runtime && chrome.runtime.lastError) {
+                                        resolve(null);
+                                        return;
+                                    }
+                                    resolve(res);
+                                } catch (err) {
+                                    resolve(null);
+                                }
+                            });
+                        } catch (err) {
+                            resolve(null);
+                        }
+                    });
                     const info = cached && cached[CACHE_KEY];
                     if (info && info.checkedAt && (Date.now() - info.checkedAt < CACHE_TTL_MS)) {
                         if (info.latestVersion) {
@@ -1468,13 +1524,17 @@
                 const remoteVer = (remoteManifest && remoteManifest.version) ? String(remoteManifest.version).trim() : '';
                 if (!remoteVer) return;
 
-                if (chrome && chrome.storage && chrome.storage.local) {
-                    chrome.storage.local.set({
-                        [CACHE_KEY]: {
-                            checkedAt: Date.now(),
-                            latestVersion: remoteVer
-                        }
-                    });
+                if (isExtensionContextValid() && chrome.storage && chrome.storage.local) {
+                    try {
+                        chrome.storage.local.set({
+                            [CACHE_KEY]: {
+                                checkedAt: Date.now(),
+                                latestVersion: remoteVer
+                            }
+                        }, () => {
+                            try { void (chrome.runtime && chrome.runtime.lastError); } catch (e) { }
+                        });
+                    } catch (e) { }
                 }
 
                 applyUpdateBanner(remoteVer, true);
@@ -1599,12 +1659,24 @@
         // --------------------------------------------------------------------
         function sendBgMessage(payload) {
             return new Promise((resolve) => {
+                if (!isExtensionContextValid()) {
+                    resolve({ ok: false, error: 'Extension context invalidated' });
+                    return;
+                }
                 try {
                     chrome.runtime.sendMessage(payload, (res) => {
-                        if (chrome.runtime.lastError) {
-                            resolve({ ok: false, error: chrome.runtime.lastError.message });
-                        } else {
-                            resolve(res || { ok: false });
+                        try {
+                            if (!isExtensionContextValid()) {
+                                resolve({ ok: false, error: 'Extension context invalidated' });
+                                return;
+                            }
+                            if (chrome.runtime.lastError) {
+                                resolve({ ok: false, error: chrome.runtime.lastError.message });
+                            } else {
+                                resolve(res || { ok: false });
+                            }
+                        } catch (cbErr) {
+                            resolve({ ok: false, error: cbErr.message });
                         }
                     });
                 } catch (err) {
@@ -1808,6 +1880,17 @@
         }
 
         function enqueueTasks(taskList) {
+            const needsBgWorker = taskList.some(t => !(settings.instantCnl && t.cnlUrl && !t.forceManualOnce));
+            if (needsBgWorker && !isExtensionContextValid()) {
+                showToast(
+                    'Extension Updated / Reloaded',
+                    'Please refresh this page (F5) to reconnect the decryptor.',
+                    'warn',
+                    6000
+                );
+                return;
+            }
+
             const maxWorkers = Math.max(1, Math.min(4, parseInt(settings.concurrency, 10) || 2));
             taskList.forEach(task => {
                 if (!task.finalUrl && !task.isResolving && !globalQueue.includes(task)) {

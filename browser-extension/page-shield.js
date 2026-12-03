@@ -35,9 +35,48 @@
         return null;
     };
 
+    // Block annoying audio/sound effects on Filecrypt containers
+    const muteFilecryptAudio = () => {
+        try {
+            if (typeof HTMLMediaElement !== 'undefined' && HTMLMediaElement.prototype) {
+                HTMLMediaElement.prototype.play = function () {
+                    try {
+                        this.muted = true;
+                        this.volume = 0;
+                        this.pause();
+                    } catch (e) { }
+                    return Promise.resolve();
+                };
+            }
+            if (typeof window.Audio === 'function') {
+                const OrigAudio = window.Audio;
+                window.Audio = function () {
+                    const a = new OrigAudio();
+                    try {
+                        a.muted = true;
+                        a.volume = 0;
+                    } catch (e) { }
+                    return a;
+                };
+            }
+            const muteCtx = (Ctx) => {
+                if (typeof Ctx === 'function' && Ctx.prototype && Ctx.prototype.resume) {
+                    Ctx.prototype.resume = function () {
+                        try { this.suspend(); } catch (e) { }
+                        return Promise.resolve();
+                    };
+                }
+            };
+            muteCtx(window.AudioContext);
+            muteCtx(window.webkitAudioContext);
+        } catch (e) { }
+    };
+
+    muteFilecryptAudio();
+
     const cleanAds = () => {
         document.querySelectorAll(
-            '#ddownload-rect, [id*="-rect"], [class*="sponsor"], iframe[src*="werbemanager"], iframe[src*="popads"], iframe[src*="adsterra"], iframe[src*="exoclick"]'
+            'audio, #ddownload-rect, [id*="-rect"], [class*="sponsor"], iframe[src*="werbemanager"], iframe[src*="popads"], iframe[src*="adsterra"], iframe[src*="exoclick"]'
         ).forEach(el => el.remove());
 
         document.querySelectorAll('*').forEach(el => {
