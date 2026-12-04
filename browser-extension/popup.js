@@ -1,5 +1,5 @@
 // ==============================================================================
-// Filecrypt Decryptor (Browser Extension) v1.0.0
+// Filecrypt Decryptor (Browser Extension) v1.1.0
 // Copyright (C) 2026 ArvindSaini978 (https://github.com/ArvindSaini978)
 // Repository: https://github.com/ArvindSaini978/Filecrypt-Decryptor
 //
@@ -89,7 +89,7 @@
     };
     let activeTabUrl = '';
     let powerBusy = false;
-    let localVersion = '1.0.0';
+    let localVersion = '1.1.0';
     let baseRepoUrl = 'https://github.com/ArvindSaini978/Filecrypt-Decryptor';
 
     // DOM Elements
@@ -183,7 +183,7 @@
             }
             if (linkRepo) linkRepo.href = baseRepoUrl;
             if (linkIssues) linkIssues.href = `${baseRepoUrl}/issues`;
-            // Installed version's release tag URL (e.g. .../releases/tag/ext-v1.0.0)
+            // Installed version's release tag URL (e.g. .../releases/tag/ext-v1.1.0)
             if (linkReleases) {
                 linkReleases.href = `${baseRepoUrl}/releases/tag/ext-v${localVersion}`;
             }

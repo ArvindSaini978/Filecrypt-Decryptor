@@ -1,5 +1,5 @@
 // ==============================================================================
-// Filecrypt Decryptor (Browser Extension) v1.0.0
+// Filecrypt Decryptor (Browser Extension) v1.1.0
 // Copyright (C) 2026 ArvindSaini978 (https://github.com/ArvindSaini978)
 // Repository: https://github.com/ArvindSaini978/Filecrypt-Decryptor
 //

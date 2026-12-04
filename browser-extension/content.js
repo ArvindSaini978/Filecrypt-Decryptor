@@ -1,5 +1,5 @@
 // ==============================================================================
-// Filecrypt Decryptor (Browser Extension) v1.0.0
+// Filecrypt Decryptor (Browser Extension) v1.1.0
 // Copyright (C) 2026 ArvindSaini978 (https://github.com/ArvindSaini978)
 // Repository: https://github.com/ArvindSaini978/Filecrypt-Decryptor
 //
@@ -1998,10 +1998,10 @@
         const stalePopover = document.getElementById('fc-settings-popover');
         if (stalePopover) stalePopover.remove();
 
-        let extVersion = '1.0.0';
+        let extVersion = '1.1.0';
         try {
             if (isExtensionContextValid() && chrome.runtime.getManifest) {
-                extVersion = chrome.runtime.getManifest().version || '1.0.0';
+                extVersion = chrome.runtime.getManifest().version || '1.1.0';
             }
         } catch (e) { }
 
