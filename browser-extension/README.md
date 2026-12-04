@@ -1,9 +1,9 @@
 <div align="center">
   <img src="icon/icon_128.png" alt="Filecrypt Decryptor Icon" width="110" />
-  <h1>Filecrypt Decryptor — Browser Extension v1.0.0</h1>
-  <p>A high-performance, in-page link decryptor and parallel resolver for Filecrypt containers (Manifest V3) featuring native WebCrypto AES-128-CBC Instant Click'n'Load (CNL) decryption, a zero-tab parallel invisible resolver, multi-layer ad/popup blocking, and a modern dark glassmorphic UI.</p>
+  <h1>Filecrypt Decryptor — Browser Extension v1.1.0</h1>
+  <p>A high-performance, in-page link decryptor and parallel resolver for Filecrypt containers (Manifest V3) featuring native WebCrypto AES-128-CBC Instant Click'n'Load (CNL) decryption, a zero-tab parallel invisible resolver, multi-layer ad/popup/audio blocking, a 3-tab toolbar popup with instant Live Turn ON/OFF, and a modern dark glassmorphic UI.</p>
   <p>
-    <a href="https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases/tag/ext-v1.0.0"><b>⬇ Download Browser Extension (v1.0.0)</b></a>
+    <a href="https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases/tag/ext-v1.1.0"><b>⬇ Download Browser Extension (v1.1.0)</b></a>
     &nbsp;•&nbsp;
     <a href="../README.md"><b>🖥 Standalone Windows CLI App (v2.1.0)</b></a>
     &nbsp;•&nbsp;
@@ -25,21 +25,23 @@
 
 ## ✨ Key Features
 
-- **⚡ Native WebCrypto AES-128-CBC Instant Click'n'Load (`⚡ Mode: Instant CNL`):** Automatically extracts and decrypts Click'n'Load payloads (`CNLPOP` and hidden CNL2 forms) directly in browser memory in **0.00s** using the native WebCrypto API, with smart host-domain matching and **Hybrid CNL + Invisible** support for multi-mirror containers.
-- **🔄 Zero-Tab Parallel Invisible Resolver (`1x` – `4x` Concurrency):** Resolves Filecrypt `/Link/` ➔ `/Go/` redirects silently in the background without opening a single tab or flashing your screen, powered by dynamic `declarativeNetRequest` session rules, `webRequest` 302 Location header capture, and an off-screen sandboxed fallback.
-- **🎨 Modern Dark UI Overhaul & Sticky Glassmorphic Toolbar:** Replaces Filecrypt's default interface with a sleek dark slate theme (`#0b0f17`), vibrant host-colored download buttons, episode group dividers (`S01E01`, `S01E02`), 60 FPS zero-reflow row hover/pinning, and crisp SVG online/offline status indicators.
-- **🛡️ Multi-Layer Ad, Popup & Click-Jacker Shield:** Combines a `MAIN`-world `document_start` script (`page-shield.js`) with priority `declarativeNetRequest` block rules to neutralize `window.open` popups, shadow-DOM click-jackers, fake Captcha download buttons, and ad scripts before they load.
-- **⏳ Floating Captcha Waiting Overlay:** Detects Filecrypt/CutCaptcha security checks, strips fake overlay links, and displays a non-intrusive bottom-right status card until you solve the Captcha and the container table loads.
-- **🔁 Automatic & Manual Retry Engine + 1.8s Hold Force Re-Decrypt:** Automatically retries transient failures in background passes, provides a one-click **`↻ Retry Failed`** toolbar button, and lets you **click and hold `✓ Decrypted` for 1.8 seconds** (with a live indigo fill bar) to force a fresh manual re-decryption of any host.
-- **🌐 Built-in `CDN Pixeldrain` Switcher & Batch Clipboard Copy:** Automatically adds a **`CDN Pixeldrain`** option in the host dropdown whenever Pixeldrain links are detected (rewriting `/u/` links to `cdn.pixeldrain.eu.cc`), alongside one-click batch copying (`📋 Copy Links`) and per-row `⚡ Decrypt` / `📋 Copy` buttons.
-- **⚙️ Floating In-Page Settings Popover & Privacy-Safe Debug Logger:** Customize concurrency (`1x`–`4x`), Auto-Decrypt on Host Select, Instant CNL, Skip Offline Links, Auto-Copy, and Debug Logging directly from the sticky toolbar (`⚙️ Settings`) with persistent storage and a sanitized **`📋 Copy Log`** button.
+- **⚡ Instant WebCrypto AES-128 CNL (`⚡ Instant CNL` / `⚡ Hybrid`):** Decrypts Click'n'Load payloads (`CNLPOP` & CNL2 forms) in **0.00s** directly in browser memory with smart multi-mirror host matching.
+- **👻 Zero-Tab Parallel Invisible Resolver (`1x` – `4x`):** Resolves `/Link/` ➔ `/Go/` redirects silently without opening tabs, using dynamic DNR rules, `webRequest` 302 capture, and an off-screen fallback.
+- **🎛️ 3-Tab Toolbar Popup & Live Turn ON / OFF:** Toggle globally or per-container/per-tab (surviving Captcha reloads) with instant live mount/teardown on open tabs and a dynamic grayscale icon when paused.
+- **🎨 Dark Glassmorphic UI Overhaul:** Replaces Filecrypt's default layout with a sticky toolbar, compact mode pills, host-colored buttons, episode dividers (`S01E01`), 60 FPS row pinning, and SVG status icons.
+- **🛡️ Multi-Layer Ad, Popup & Audio Shield:** Combines `page-shield.js` (`MAIN` world) and DNR rules to block `window.open` popups, ad audio, shadow-DOM click-jackers, and fake Captcha links—reversibly on disable.
+- **⏳ Floating Captcha Waiting Overlay:** Hides trap links on Filecrypt/CutCaptcha pages and shows a clean bottom-right status card until the container table loads.
+- **🔁 Auto-Retry & 2s Hold Force Re-Decrypt:** Retries transient failures automatically, adds one-click **`↻ Retry Failed`**, and supports a **2-second hold on `✓ Decrypted`** to force fresh manual re-decryption.
+- **🌐 `CDN Pixeldrain` Switcher & Batch Copy:** Auto-adds `CDN Pixeldrain` (`cdn.pixeldrain.eu.cc`) when Pixeldrain links are present, plus batch **`📋 Copy Links`** and per-row **`⚡ Decrypt`** / **`📋 Copy`**.
+- **⚙️ Viewport-Safe Settings, Live Sync & Restore Defaults:** Floating popover (zero page-height jump, slim scroll, smart auto-close) with live multi-tab sync, `Ctrl+Shift+Del` wipe resilience, and **2s hold `↺ Restore Default Settings`**.
+- **★ Update Checker & "What's New" Modal:** Checks GitHub Releases (4-hour cache) and opens an in-page glassmorphic **"What's New"** changelog modal with direct download links whenever a new version ships.
 
 ---
 
 ## ⚡ Manifest V3 Engine Architecture
 
-- **🚀 Pure Vanilla JavaScript (~108 KB, Zero Dependencies):** Built with 100% native browser APIs (`crypto.subtle`, `declarativeNetRequest`, `webRequest`, and `chrome.storage.local`) with zero third-party libraries or external network calls.
-- **🔌 Dual-World Content Script Isolation:** Runs `page-shield.js` in the `MAIN` world at `document_start` to intercept `window.open` and freeze ad timers immediately, while `content.js` runs in an isolated world at `document_end` to manage the UI and parallel worker queue safely.
+- **🚀 Pure Vanilla JavaScript (Zero Dependencies):** Built with 100% native browser APIs (`crypto.subtle`, `declarativeNetRequest`, `webRequest`, `scripting`, `OffscreenCanvas`, and `chrome.storage`) with zero third-party libraries, analytics, or tracking (only optional read-only GitHub release checks when **Check for Updates** is enabled).
+- **🔌 Dual-World Content Script Isolation & Clean Teardown:** Runs `page-shield.js` in the `MAIN` world at `document_start` to intercept popups, ad audio, and timers immediately, while `content.js` runs in an isolated world at `document_end` with deterministic `AbortController` teardown—eliminating `Extension context invalidated` errors on reload and reverting 100% cleanly when toggled OFF.
 - **🛡️ Cloudflare Turnstile & Security Check Guard:** Scopes header modification rules strictly to `/Link/` and `/Go/` sub-frames so Cloudflare `/cdn-cgi/` verification challenges pass without interference.
 - **🌐 Broad Chromium & Domain Compatibility:** Works on **Google Chrome**, **Microsoft Edge**, **Brave Browser**, **Chromium**, **Opera**, and **Vivaldi** (v102+) across `filecrypt.cc`, `filecrypt.to`, `filecrypt.co`, `filecrypt.org`, and `filecrypt.is`.
 
@@ -50,11 +52,11 @@
 ## 🚀 Quick Start
 
 ### Option 1: Install from Release `.zip` (Recommended)
-1. Go to the [**`ext-v1.0.0` Release Page**](https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases/tag/ext-v1.0.0) and download the extension `.zip` archive.
+1. Go to the [**`ext-v1.1.0` Release Page**](https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases/tag/ext-v1.1.0) and download the extension `.zip` archive.
 2. Extract the `.zip` archive to a permanent folder on your PC.
 3. Open your browser's Extensions page (`chrome://extensions/`, `edge://extensions/`, or `brave://extensions/`).
 4. Enable **Developer mode**, click **Load unpacked**, and select the extracted **`browser-extension`** folder (the folder containing `manifest.json`)!
-> **Note:** Keep the extracted folder in a permanent location (such as `Documents` or `AppData`) so the browser can load it on startup.
+> **Note:** Keep the extracted folder in a permanent location (such as `Documents` or `AppData`) so the browser can load it on startup. To update later, simply extract and replace the folder contents, then click **↻ Reload** on your browser's Extensions page.
 
 ### Option 2: Install from Source Code (Git Clone)
 ```powershell
@@ -68,22 +70,23 @@ Prefer a standalone Windows executable that saves decrypted links directly to `<
 
 ---
 
-## ⌨️ In-Page Controls & Settings
+## ⌨️ Controls & Settings
 
-### Option A: Sticky Toolbar & Row Controls
+### Sticky Toolbar & Row Controls
 
 | Control | Action | Description |
 | :---: | :--- | :--- |
-| **Mode Badge** | **Active Engine Status** | Displays `⚡ Mode: Instant CNL`, `⚡ Mode: Hybrid CNL + Invisible`, or `Mode: Invisible (2x Parallel)` |
-| **`⚙️ Settings`** | **Open Settings Menu** | Toggles the floating configuration popover (settings persist via `chrome.storage.local`) |
+| **Mode Badge** | **Active Engine Status** | Displays `⚡ Instant CNL`, `⚡ Hybrid (2x)`, or `👻 Invisible (2x)` *(hover for full details)* |
+| **`Settings`** | **Open Settings Popover** | Toggles the viewport-safe floating configuration menu (auto-closes on outside click, `Escape`, tab switch, or focus loss; syncs live across tabs) |
+| **`★ Update vX.Y.Z`** | **View What's New** | *(Appears automatically when a new release is available)* Opens the in-page changelog modal and GitHub download link |
 | **`📋 Copy Log`** | **Copy Debug Trace** | *(Visible when Debug Mode is ON)* Copies sanitized resolution logs to your clipboard |
 | **`↻ Retry Failed`** | **Retry Failed Links** | *(Appears automatically if any links fail)* Re-queues all failed rows for resolution |
 | **Host Dropdown** | **Select Target Scope** | Filter by `All Hosts`, individual host providers, or `CDN Pixeldrain` |
-| **`⚡ Decrypt`** | **Decrypt Selected Scope** | Decrypts all links in the selected scope. When `✓ Decrypted`, **click & hold for 1.8s** to force manual re-decryption |
+| **`⚡ Decrypt`** | **Decrypt Selected Scope** | Decrypts all links in the selected scope. When `✓ Decrypted`, **click & hold for 2s** to force manual re-decryption |
 | **`📋 Copy Links`** | **Batch Copy URLs** | Copies all decrypted URLs for the currently selected host scope to your clipboard |
 | **Row Click** | **Pin / Highlight Row** | Click anywhere on a table row to pin/highlight it with a gold left accent border |
 
-### Option B: Configurable Settings (`⚙️ Settings`)
+### Configurable Settings (In-Page Popover & Toolbar Popup)
 
 | Setting | Default | Description |
 | :--- | :---: | :--- |
@@ -92,7 +95,18 @@ Prefer a standalone Windows executable that saves decrypted links directly to `<
 | **Instant CNL Decryption** | **`ON`** | Instantly decrypts AES-128-CBC Click'n'Load payloads in memory when available |
 | **Skip Offline Links** | **`OFF`** | Skips rows marked with a red offline triangle icon during batch decryption |
 | **Auto-Copy Host Links** | **`OFF`** | Automatically copies decrypted links to your clipboard as soon as a host finishes |
+| **Check for Updates** | **`ON`** | Checks GitHub Releases (4-hour cache) and notifies you when a newer release is available |
 | **Debug Logging Mode** | **`OFF`** | Prints detailed step-by-step resolution traces in the DevTools Console (`F12`) and enables the `📋 Copy Log` toolbar button |
+
+> **Tip:** Whenever any setting differs from its default, click and hold **`↺ Restore Default Settings`** for **2 seconds** (available in both the in-page popover and the toolbar popup) to reset everything cleanly.
+
+### Browser Toolbar Popup
+
+| Tab | Controls & Info |
+| :---: | :--- |
+| **Home** | **Master Power Switch** (enable/disable across all Filecrypt tabs live), **Current Page Control** (pause/resume only the active container or Filecrypt tab), and **Active Profile** summary |
+| **Settings** | Full two-way live-synced settings panel plus 2s hold-to-restore defaults |
+| **About** | Installed version, update notification banner/dot, author info, and quick links to Repository, Issues, and Release Changelog |
 
 ---
 
