@@ -3,15 +3,19 @@
   <h1>Filecrypt Decryptor — Browser Extension v1.1.0</h1>
   <p>A high-performance, in-page link decryptor and parallel resolver for Filecrypt containers (Manifest V3) featuring native WebCrypto AES-128-CBC Instant Click'n'Load (CNL) decryption, a zero-tab parallel invisible resolver, multi-layer ad/popup/audio blocking, a 3-tab toolbar popup with instant Live Turn ON/OFF, and a modern dark glassmorphic UI.</p>
   <p>
-    <a href="https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases/tag/ext-v1.1.0"><b>⬇ Download Browser Extension (v1.1.0)</b></a>
+    <a href="https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases/tag/ext-v1.1.0"><b>⬇ Download Extension (v1.1.0)</b></a>
     &nbsp;•&nbsp;
-    <a href="../README.md"><b>🖥 Standalone Windows CLI App (v2.1.0)</b></a>
+    <a href="../CLI_README.md"><b>🖥 Windows CLI</b></a>
+    &nbsp;•&nbsp;
+    <a href="../README.md"><b>🏠 Home</b></a>
     &nbsp;•&nbsp;
     <a href="https://github.com/ArvindSaini978/Filecrypt-Decryptor/blob/master/LICENSE"><b>GPL-3.0 License</b></a>
     &nbsp;•&nbsp;
     <a href="https://github.com/ArvindSaini978/Filecrypt-Decryptor/issues"><b>Report Issue</b></a>
   </p>
 </div>
+
+---
 
 ## 📸 Screenshots
 
@@ -45,7 +49,7 @@
 - **🛡️ Cloudflare Turnstile & Security Check Guard:** Scopes header modification rules strictly to `/Link/` and `/Go/` sub-frames so Cloudflare `/cdn-cgi/` verification challenges pass without interference.
 - **🌐 Broad Chromium & Domain Compatibility:** Works on **Google Chrome**, **Microsoft Edge**, **Brave Browser**, **Chromium**, **Opera**, and **Vivaldi** (v102+) across `filecrypt.cc`, `filecrypt.to`, `filecrypt.co`, `filecrypt.org`, and `filecrypt.is`.
 
-> *Note: Looking for the standalone Windows desktop app with `.txt` file saving? See the [**Go Native CLI App (`v2.1.0`)**](../README.md) in the root repository.*
+> *Note: Looking for the standalone Windows desktop app with `.txt` file saving? See the [**Go Native CLI App (`v2.1.0`)**](../CLI_README.md) in the root repository.*
 
 ---
 
@@ -63,10 +67,6 @@
 git clone https://github.com/ArvindSaini978/Filecrypt-Decryptor.git
 ```
 Then open `chrome://extensions/` (or `edge://extensions/` / `brave://extensions/`), enable **Developer mode**, click **Load unpacked**, and select the **`Filecrypt-Decryptor/browser-extension`** folder (the folder containing `manifest.json`).
-
-### Option 3: Standalone Windows Desktop CLI App (`.EXE`)
-Prefer a standalone Windows executable that saves decrypted links directly to `<Container_Title>_<Host>.txt` files on disk?
-- Check out the [**Filecrypt Decryptor Desktop CLI App (`v2.1.0`)**](../README.md) or download **`FilecryptDecryptor-x64.exe`** from the [**Latest CLI Release Page**](https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases/latest).
 
 ---
 
