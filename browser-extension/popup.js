@@ -252,10 +252,7 @@
                 const info = res && res[UPDATE_CACHE_KEY];
                 if (info && info.checkedAt && Date.now() - info.checkedAt < UPDATE_CACHE_TTL_MS && info.latestVersion) {
                     renderUpdateNotification(info.latestVersion);
-                    // If cached version is newer, show immediately without waiting for network
-                    if (isNewerSemver(localVersion, info.latestVersion)) {
-                        return;
-                    }
+                    return;
                 }
             }
 
@@ -263,19 +260,29 @@
                 'https://raw.githubusercontent.com/ArvindSaini978/Filecrypt-Decryptor/master/browser-extension/manifest.json',
                 { cache: 'no-store' }
             );
-            if (!resp.ok) return;
+            if (!resp.ok || !settings.checkForUpdates) return;
             const remoteManifest = await resp.json();
+            if (!settings.checkForUpdates) return;
             const remoteVer =
                 remoteManifest && remoteManifest.version ? String(remoteManifest.version).trim() : '';
             if (!remoteVer) return;
 
             try {
-                await chrome.storage.local.set({
-                    [UPDATE_CACHE_KEY]: {
-                        checkedAt: Date.now(),
-                        latestVersion: remoteVer
-                    }
-                });
+                const prevRes = await chrome.storage.local.get([UPDATE_CACHE_KEY]);
+                const prevInfo =
+                    prevRes && prevRes[UPDATE_CACHE_KEY] && typeof prevRes[UPDATE_CACHE_KEY] === 'object'
+                        ? prevRes[UPDATE_CACHE_KEY]
+                        : null;
+                const nextCache = {
+                    checkedAt: Date.now(),
+                    latestVersion: remoteVer
+                };
+                if (prevInfo && prevInfo.latestVersion === remoteVer) {
+                    if (prevInfo.releaseNotes) nextCache.releaseNotes = prevInfo.releaseNotes;
+                    if (prevInfo.publishedAt) nextCache.publishedAt = prevInfo.publishedAt;
+                    if (prevInfo.assetName) nextCache.assetName = prevInfo.assetName;
+                }
+                await chrome.storage.local.set({ [UPDATE_CACHE_KEY]: nextCache });
             } catch { }
 
             renderUpdateNotification(remoteVer);
@@ -655,6 +662,12 @@
     });
 
     restoreBtn.addEventListener('pointerleave', () => {
+        if (isHoldingRestore) {
+            cancelHoldRestore(false);
+        }
+    });
+
+    restoreBtn.addEventListener('pointercancel', () => {
         if (isHoldingRestore) {
             cancelHoldRestore(false);
         }

@@ -250,6 +250,9 @@
         const toast = document.getElementById('fc-float-toast');
         if (toast) toast.remove();
 
+        const settingsPopoverEl = document.getElementById('fc-settings-popover');
+        if (settingsPopoverEl) settingsPopoverEl.remove();
+
         const toolbarEl = document.getElementById('fc-native-toolbar');
         if (toolbarEl) toolbarEl.remove();
 
@@ -728,6 +731,9 @@
             font-weight: 600 !important;
             font-variant-numeric: tabular-nums !important;
             letter-spacing: 0.2px !important;
+            white-space: nowrap !important;
+            user-select: none !important;
+            cursor: default !important;
             transition: all 0.22s ease;
         }
         #fc-native-toolbar {
@@ -890,27 +896,54 @@
             box-shadow: none !important;
         }
 
-        /* Settings Gear Button & Clean Floating Popover */
-        .fc-settings-wrap {
-            position: relative !important;
-            display: inline-flex !important;
-            align-items: center !important;
-        }
+        /* Settings Gear Button & Viewport-Safe Floating Popover */
         #fc-settings-btn {
             height: 36px;
             padding: 0 12px;
-            background: #1e293b;
-            color: #e2e8f0;
-            border: 1px solid #334155;
+            background: linear-gradient(135deg, rgba(14, 116, 144, 0.34), rgba(30, 58, 138, 0.34)) !important;
+            color: #e0f2fe !important;
+            border: 1px solid rgba(56, 189, 248, 0.42) !important;
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
             cursor: pointer;
             font-size: 12px;
             font-weight: 600;
-            gap: 5px;
+            gap: 6px;
         }
-        #fc-settings-btn:hover,
+        #fc-settings-btn:hover {
+            background: linear-gradient(135deg, rgba(14, 116, 144, 0.52), rgba(30, 58, 138, 0.52)) !important;
+            border-color: rgba(56, 189, 248, 0.75) !important;
+            color: #ffffff !important;
+        }
         #fc-settings-btn.active {
-            background: #334155 !important;
-            border-color: #64748b !important;
+            background: rgba(56, 189, 248, 0.24) !important;
+            border-color: #38bdf8 !important;
+            color: #ffffff !important;
+            box-shadow: 0 0 12px rgba(56, 189, 248, 0.28) !important;
+        }
+        #fc-settings-btn .fc-settings-icon {
+            width: 14px !important;
+            height: 14px !important;
+            flex-shrink: 0 !important;
+            stroke: #38bdf8 !important;
+            stroke-width: 2 !important;
+            stroke-linecap: round !important;
+            stroke-linejoin: round !important;
+            fill: none !important;
+            transition: transform 0.24s cubic-bezier(0.4, 0, 0.2, 1), stroke 0.18s ease !important;
+        }
+        #fc-settings-btn:hover .fc-settings-icon,
+        #fc-settings-btn.active .fc-settings-icon {
+            stroke: #7dd3fc !important;
+        }
+        #fc-settings-btn.active .fc-settings-icon {
+            transform: rotate(45deg) !important;
+        }
+        #fc-settings-btn span {
+            padding: 0 !important;
+            margin: 0 !important;
+            line-height: normal !important;
+            opacity: 1 !important;
+            background: transparent !important;
         }
         #fc-update-pill {
             height: 36px;
@@ -944,23 +977,41 @@
         }
         #fc-settings-popover {
             display: none;
-            position: absolute;
-            top: calc(100% + 8px);
+            position: fixed !important;
+            top: 0;
             left: 0;
-            width: 300px;
+            width: 320px !important;
+            max-width: calc(100vw - 20px) !important;
+            box-sizing: border-box !important;
+            overflow-y: auto !important;
+            overflow-x: hidden !important;
+            overscroll-behavior: contain !important;
+            text-align: left !important;
             background: rgba(11, 15, 23, 0.55) !important;
             backdrop-filter: blur(12px) !important;
             -webkit-backdrop-filter: blur(12px) !important;
             border: 1px solid rgba(255, 255, 255, 0.12) !important;
-            border-radius: 10px;
-            padding: 14px;
+            border-radius: 10px !important;
+            padding: 14px !important;
             box-shadow: 0 12px 32px rgba(0, 0, 0, 0.75) !important;
-            z-index: 100000;
-            font-family: system-ui, -apple-system, sans-serif;
-            color: #f1f5f9;
+            z-index: 2147483645 !important;
+            font-family: system-ui, -apple-system, sans-serif !important;
+            color: #f1f5f9 !important;
+            scrollbar-width: thin !important;
+            scrollbar-color: #3b4d63 #111b29 !important;
+        }
+        #fc-settings-popover::-webkit-scrollbar {
+            width: 6px !important;
+        }
+        #fc-settings-popover::-webkit-scrollbar-track {
+            background: #111b29 !important;
+        }
+        #fc-settings-popover::-webkit-scrollbar-thumb {
+            border-radius: 6px !important;
+            background: #3b4d63 !important;
         }
         #fc-settings-popover.open {
-            display: block;
+            display: block !important;
         }
         .fc-set-header {
             font-size: 12.5px;
@@ -1764,7 +1815,11 @@
                 const svg = document.createElementNS(svgNS, 'svg');
                 svg.setAttribute('class', 'fc-icon-offline fc-injected');
                 svg.setAttribute('viewBox', '0 0 16 16');
-                svg.setAttribute('title', 'Offline');
+                svg.setAttribute('role', 'img');
+                svg.setAttribute('aria-label', 'Offline');
+                const svgTitle = document.createElementNS(svgNS, 'title');
+                svgTitle.textContent = 'Offline';
+                svg.appendChild(svgTitle);
                 const poly = document.createElementNS(svgNS, 'polygon');
                 poly.setAttribute('points', '8,1.5 15,14.5 1,14.5');
                 poly.setAttribute('fill', '#ef4444');
@@ -1940,6 +1995,8 @@
         // --------------------------------------------------------------------
         const staleToolbar = document.getElementById('fc-native-toolbar');
         if (staleToolbar) staleToolbar.remove();
+        const stalePopover = document.getElementById('fc-settings-popover');
+        if (stalePopover) stalePopover.remove();
 
         let extVersion = '1.0.0';
         try {
@@ -1952,85 +2009,15 @@
         toolbar.id = 'fc-native-toolbar';
         toolbar.innerHTML = `
             <div id="fc-left-controls" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-                <span id="fc-mode-badge" class="fc-status-pill">Detecting Mode...</span>
+                <span id="fc-mode-badge" class="fc-status-pill">Detecting...</span>
 
-                <div class="fc-settings-wrap">
-                    <button id="fc-settings-btn" type="button" class="fc-btn-base">⚙️ Settings</button>
-                    <div id="fc-settings-popover">
-                        <div class="fc-set-header">
-                            <span>⚡ Decryptor Settings</span>
-                            <small style="color:#94a3b8;font-weight:500;">v${extVersion}</small>
-                        </div>
-
-                        <div class="fc-set-row">
-                            <div class="fc-set-label">
-                                <span>Concurrency (Max 4)</span>
-                                <small>Default 2x to avoid rate limits</small>
-                            </div>
-                            <select id="fc-set-concurrency" class="fc-set-select">
-                                <option value="1">1x (Safe)</option>
-                                <option value="2">2x (Default)</option>
-                                <option value="3">3x (Fast)</option>
-                                <option value="4">4x (Max)</option>
-                            </select>
-                        </div>
-
-                        <div class="fc-set-row">
-                            <div class="fc-set-label">
-                                <span>Auto-Decrypt on Select</span>
-                                <small>Decrypt when you pick a host in dropdown</small>
-                            </div>
-                            <div id="fc-set-autoselect" class="fc-toggle-switch"></div>
-                        </div>
-
-                        <div class="fc-set-row">
-                            <div class="fc-set-label">
-                                <span>Instant CNL Decryption</span>
-                                <small>AES-128 Click'n'Load when available</small>
-                            </div>
-                            <div id="fc-set-cnl" class="fc-toggle-switch"></div>
-                        </div>
-
-                        <div class="fc-set-row">
-                            <div class="fc-set-label">
-                                <span>Skip Offline Links</span>
-                                <small>Skip rows with red triangle icon</small>
-                            </div>
-                            <div id="fc-set-skip-offline" class="fc-toggle-switch"></div>
-                        </div>
-
-                        <div class="fc-set-row">
-                            <div class="fc-set-label">
-                                <span>Auto-Copy Host Links</span>
-                                <small>Copy to clipboard when host finishes</small>
-                            </div>
-                            <div id="fc-set-autocopy" class="fc-toggle-switch"></div>
-                        </div>
-
-                        <div class="fc-set-row">
-                            <div class="fc-set-label">
-                                <span>Check for Updates</span>
-                                <small>Notify when a new release is on GitHub</small>
-                            </div>
-                            <div id="fc-set-updates" class="fc-toggle-switch"></div>
-                        </div>
-
-                        <div class="fc-set-row">
-                            <div class="fc-set-label">
-                                <span>Debug Logging Mode</span>
-                                <small>F12 Console logs + Copy Log button</small>
-                            </div>
-                            <div id="fc-set-debug" class="fc-toggle-switch"></div>
-                        </div>
-
-                        <div class="fc-set-footer">
-                            <button id="fc-restore-defaults-btn" type="button" class="fc-btn-base state-default">
-                                <div id="fc-restore-hold-fill"></div>
-                                <div id="fc-restore-label">✓ Default Settings Active</div>
-                            </button>
-                        </div>
-                    </div>
-                </div>
+                <button id="fc-settings-btn" type="button" class="fc-btn-base" aria-haspopup="dialog" aria-expanded="false" aria-controls="fc-settings-popover">
+                    <svg class="fc-settings-icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+                        <circle cx="12" cy="12" r="3" />
+                    </svg>
+                    <span>Settings</span>
+                </button>
 
                 <a id="fc-update-pill" target="_blank" rel="noopener noreferrer" class="fc-btn-base" title="New version available! Click to download & replace your extension folder.">★ Update Available ↗</a>
                 <button id="fc-debug-copy-btn" type="button" class="fc-btn-base">📋 Copy Log (0)</button>
@@ -2050,13 +2037,92 @@
         `;
         targetTable.parentNode.insertBefore(toolbar, targetTable);
 
+        const settingsPopover = document.createElement('div');
+        settingsPopover.id = 'fc-settings-popover';
+        settingsPopover.setAttribute('role', 'dialog');
+        settingsPopover.setAttribute('aria-label', 'Decryptor Settings');
+        settingsPopover.innerHTML = `
+            <div class="fc-set-header">
+                <span>⚡ Decryptor Settings</span>
+                <small style="color:#94a3b8;font-weight:500;">v${extVersion}</small>
+            </div>
+
+            <div class="fc-set-row">
+                <div class="fc-set-label">
+                    <span>Concurrency (Max 4)</span>
+                    <small>Default 2x to avoid rate limits</small>
+                </div>
+                <select id="fc-set-concurrency" class="fc-set-select">
+                    <option value="1">1x (Safe)</option>
+                    <option value="2">2x (Default)</option>
+                    <option value="3">3x (Fast)</option>
+                    <option value="4">4x (Max)</option>
+                </select>
+            </div>
+
+            <div class="fc-set-row">
+                <div class="fc-set-label">
+                    <span>Auto-Decrypt on Select</span>
+                    <small>Decrypt when you pick a host in dropdown</small>
+                </div>
+                <div id="fc-set-autoselect" class="fc-toggle-switch"></div>
+            </div>
+
+            <div class="fc-set-row">
+                <div class="fc-set-label">
+                    <span>Instant CNL Decryption</span>
+                    <small>AES-128 Click'n'Load when available</small>
+                </div>
+                <div id="fc-set-cnl" class="fc-toggle-switch"></div>
+            </div>
+
+            <div class="fc-set-row">
+                <div class="fc-set-label">
+                    <span>Skip Offline Links</span>
+                    <small>Skip rows with red triangle icon</small>
+                </div>
+                <div id="fc-set-skip-offline" class="fc-toggle-switch"></div>
+            </div>
+
+            <div class="fc-set-row">
+                <div class="fc-set-label">
+                    <span>Auto-Copy Host Links</span>
+                    <small>Copy to clipboard when host finishes</small>
+                </div>
+                <div id="fc-set-autocopy" class="fc-toggle-switch"></div>
+            </div>
+
+            <div class="fc-set-row">
+                <div class="fc-set-label">
+                    <span>Check for Updates</span>
+                    <small>Notify when a new release is on GitHub</small>
+                </div>
+                <div id="fc-set-updates" class="fc-toggle-switch"></div>
+            </div>
+
+            <div class="fc-set-row">
+                <div class="fc-set-label">
+                    <span>Debug Logging Mode</span>
+                    <small>F12 Console logs + Copy Log button</small>
+                </div>
+                <div id="fc-set-debug" class="fc-toggle-switch"></div>
+            </div>
+
+            <div class="fc-set-footer">
+                <button id="fc-restore-defaults-btn" type="button" class="fc-btn-base state-default">
+                    <div id="fc-restore-hold-fill"></div>
+                    <div id="fc-restore-label">✓ Default Settings Active</div>
+                </button>
+            </div>
+        `;
+        (document.body || document.documentElement).appendChild(settingsPopover);
+
         const modeBadge = document.getElementById('fc-mode-badge');
         const retryAllBtn = document.getElementById('fc-retry-all-btn');
         const updatePill = document.getElementById('fc-update-pill');
         debugCopyBtn = document.getElementById('fc-debug-copy-btn');
 
         const settingsBtn = document.getElementById('fc-settings-btn');
-        const settingsPopover = document.getElementById('fc-settings-popover');
         const setConcurrency = document.getElementById('fc-set-concurrency');
         const setAutoSelect = document.getElementById('fc-set-autoselect');
         const setCnl = document.getElementById('fc-set-cnl');
@@ -2147,17 +2213,117 @@
             }
         };
 
+        const POPOVER_GAP = 8;
+        const POPOVER_VIEWPORT_MARGIN = 10;
+        const POPOVER_MIN_HEIGHT = 100;
+        let isSettingsOpen = false;
+        let popoverRepositionRaf = null;
+
+        function positionSettingsPopover() {
+            if (isTornDown || !isSettingsOpen || !settingsPopover.isConnected) return;
+            const btnRect = settingsBtn.getBoundingClientRect();
+
+            // Auto-close if anchor button is hidden or scrolled completely out of the viewport
+            if (
+                (btnRect.width === 0 && btnRect.height === 0) ||
+                btnRect.bottom <= 0 ||
+                btnRect.top >= window.innerHeight
+            ) {
+                closeSettingsPopover();
+                return;
+            }
+
+            const desiredTop = Math.round(btnRect.bottom + POPOVER_GAP);
+            const rawSpaceBelow = Math.floor(window.innerHeight - desiredTop - POPOVER_VIEWPORT_MARGIN);
+            const maxHeight = Math.max(POPOVER_MIN_HEIGHT, rawSpaceBelow);
+            const maxTop = Math.max(
+                POPOVER_VIEWPORT_MARGIN,
+                window.innerHeight - maxHeight - POPOVER_VIEWPORT_MARGIN
+            );
+            const top = Math.min(desiredTop, maxTop);
+
+            const popoverWidth = settingsPopover.offsetWidth || 320;
+            const maxLeft = Math.max(
+                POPOVER_VIEWPORT_MARGIN,
+                window.innerWidth - popoverWidth - POPOVER_VIEWPORT_MARGIN
+            );
+            const left = Math.round(Math.max(POPOVER_VIEWPORT_MARGIN, Math.min(btnRect.left, maxLeft)));
+
+            settingsPopover.style.setProperty('top', `${top}px`, 'important');
+            settingsPopover.style.setProperty('left', `${left}px`, 'important');
+            settingsPopover.style.setProperty('max-height', `${maxHeight}px`, 'important');
+        }
+
+        function schedulePopoverReposition() {
+            if (isTornDown || !isSettingsOpen || popoverRepositionRaf !== null) return;
+            popoverRepositionRaf = requestAnimationFrame(() => {
+                popoverRepositionRaf = null;
+                positionSettingsPopover();
+            });
+        }
+
+        function closeSettingsPopover() {
+            if (popoverRepositionRaf !== null) {
+                cancelAnimationFrame(popoverRepositionRaf);
+                popoverRepositionRaf = null;
+            }
+            window.removeEventListener('scroll', schedulePopoverReposition);
+            window.removeEventListener('resize', schedulePopoverReposition);
+            if (!isSettingsOpen) return;
+            isSettingsOpen = false;
+            settingsPopover.classList.remove('open');
+            settingsBtn.classList.remove('active');
+            settingsBtn.setAttribute('aria-expanded', 'false');
+            if (isHoldingRestore) {
+                cancelHoldRestore(false);
+            }
+        }
+
+        function openSettingsPopover() {
+            if (isTornDown || isSettingsOpen) return;
+            isSettingsOpen = true;
+            settingsPopover.classList.add('open');
+            settingsBtn.classList.add('active');
+            settingsBtn.setAttribute('aria-expanded', 'true');
+            positionSettingsPopover();
+            if (!isSettingsOpen) return;
+            window.addEventListener('scroll', schedulePopoverReposition, { passive: true });
+            window.addEventListener('resize', schedulePopoverReposition, { passive: true });
+        }
+
         settingsBtn.addEventListener('click', (e) => {
             e.stopPropagation();
-            settingsPopover.classList.toggle('open');
-            settingsBtn.classList.toggle('active', settingsPopover.classList.contains('open'));
+            if (isTornDown) return;
+            if (isSettingsOpen) {
+                closeSettingsPopover();
+            } else {
+                openSettingsPopover();
+            }
         });
 
-        document.addEventListener('click', (e) => {
-            if (!e.target.closest('.fc-settings-wrap')) {
-                settingsPopover.classList.remove('open');
-                settingsBtn.classList.remove('active');
+        document.addEventListener('pointerdown', (e) => {
+            if (!isSettingsOpen) return;
+            if (!settingsPopover.contains(e.target) && !settingsBtn.contains(e.target)) {
+                closeSettingsPopover();
             }
+        }, { signal: abortController.signal });
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && isSettingsOpen) {
+                closeSettingsPopover();
+            }
+        }, { signal: abortController.signal });
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) {
+                closeSettingsPopover();
+                if (isHoldingRedecrypt) cancelHoldRedecrypt(false);
+            }
+        }, { signal: abortController.signal });
+
+        window.addEventListener('blur', () => {
+            closeSettingsPopover();
+            if (isHoldingRedecrypt) cancelHoldRedecrypt(false);
         }, { signal: abortController.signal });
 
         setConcurrency.addEventListener('change', () => {
@@ -2301,6 +2467,12 @@
         });
 
         restoreDefaultsBtn.addEventListener('pointerleave', () => {
+            if (isHoldingRestore) {
+                cancelHoldRestore(false);
+            }
+        });
+
+        restoreDefaultsBtn.addEventListener('pointercancel', () => {
             if (isHoldingRestore) {
                 cancelHoldRestore(false);
             }
@@ -3245,8 +3417,8 @@
                 isAutoRetrying = true;
                 eligibleTasks.forEach(t => { t.autoRetriesLeft--; });
 
-                const originalBadgeText = modeBadge.textContent;
-                modeBadge.textContent = `Auto-Retrying (${eligibleTasks.length})...`;
+                modeBadge.textContent = `↻ Retrying (${eligibleTasks.length})...`;
+                modeBadge.title = `Auto-retrying ${eligibleTasks.length} failed link(s)...`;
                 modeBadge.style.background = '#854d0e';
                 modeBadge.style.borderColor = '#eab308';
                 modeBadge.style.color = '#fef08a';
@@ -3255,7 +3427,7 @@
                     autoRetryTimerId = null;
                     if (isTornDown) return;
                     isAutoRetrying = false;
-                    modeBadge.textContent = originalBadgeText;
+                    updateModeBadgeAndControls();
                     enqueueTasks(eligibleTasks);
                 }, 1200);
             } else {
@@ -3476,6 +3648,12 @@
         });
 
         decryptBtn.addEventListener('pointerleave', () => {
+            if (isHoldingRedecrypt) {
+                cancelHoldRedecrypt(false);
+            }
+        });
+
+        decryptBtn.addEventListener('pointercancel', () => {
             if (isHoldingRedecrypt) {
                 cancelHoldRedecrypt(false);
             }
@@ -3708,18 +3886,21 @@
 
             if (settings.instantCnl && cnlBoundTasks > 0) {
                 if (cnlBoundTasks === totalTasks) {
-                    modeBadge.textContent = '⚡ Mode: Instant CNL';
+                    modeBadge.textContent = '⚡ Instant CNL';
+                    modeBadge.title = "Mode: Instant AES-128 Click'n'Load Decryption";
                     modeBadge.style.background = '#064e3b';
                     modeBadge.style.color = '#34d399';
                     modeBadge.style.borderColor = '#10b981';
                 } else {
-                    modeBadge.textContent = `⚡ Mode: Hybrid CNL + Invisible (${settings.concurrency}x)`;
+                    modeBadge.textContent = `⚡ Hybrid (${settings.concurrency}x)`;
+                    modeBadge.title = `Mode: Hybrid CNL + Invisible (${settings.concurrency}x Parallel)`;
                     modeBadge.style.background = '#064e3b';
                     modeBadge.style.color = '#34d399';
                     modeBadge.style.borderColor = '#10b981';
                 }
             } else {
-                modeBadge.textContent = `Mode: Invisible (${settings.concurrency}x Parallel)`;
+                modeBadge.textContent = `👻 Invisible (${settings.concurrency}x)`;
+                modeBadge.title = `Mode: Invisible (${settings.concurrency}x Parallel Resolution)`;
                 modeBadge.style.background = '#1e1b4b';
                 modeBadge.style.color = '#a5b4fc';
                 modeBadge.style.borderColor = '#4f46e5';
@@ -3816,7 +3997,11 @@
                 clearTimeout(autoRetryTimerId);
                 autoRetryTimerId = null;
             }
+            closeSettingsPopover();
             onSettingsExternalSync = null;
+            if (settingsPopover && settingsPopover.parentNode) {
+                settingsPopover.remove();
+            }
             if (toolbar && toolbar.parentNode) {
                 toolbar.remove();
             }
