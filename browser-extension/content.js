@@ -20,12 +20,220 @@
 (function () {
     'use strict';
 
-    if (
-        window.location.search.includes('__cf_chl_') ||
-        window.location.pathname.startsWith('/cdn-cgi/') ||
-        document.title === 'Just a moment...'
-    ) {
+    if (window.location.pathname.startsWith('/cdn-cgi/')) {
         return;
+    }
+
+    function getCleanFilecryptUrl() {
+        try {
+            const u = new URL(window.location.href);
+            const keysToDelete = [];
+            u.searchParams.forEach((_, k) => {
+                if (/^__cf_chl_/i.test(k)) {
+                    keysToDelete.push(k);
+                }
+            });
+            keysToDelete.forEach((k) => u.searchParams.delete(k));
+            return u.toString();
+        } catch (e) {
+            return window.location.href.split('?')[0];
+        }
+    }
+
+    function isCloudflareChallengeScreen() {
+        if (document.querySelector('#page, form#cform, .protection, .window.container table, table td.status')) {
+            return false;
+        }
+        return document.title === 'Just a moment...';
+    }
+
+    const hasCfChlParam = window.location.search.includes('__cf_chl_');
+    const isCfScreen = isCloudflareChallengeScreen();
+
+    if (hasCfChlParam || isCfScreen) {
+        // Case 1: Real Filecrypt page is loaded, but ?__cf_chl_... is still in the address bar.
+        // Silently clean the URL in-place so future refreshes never re-send a stale token.
+        if (hasCfChlParam && !isCfScreen) {
+            try {
+                window.history.replaceState(null, '', getCleanFilecryptUrl());
+            } catch (e) { }
+        } else {
+            // Case 2: On Cloudflare "Just a moment..." screen.
+            // Only show the helper banner if the page is genuinely stuck on ?__cf_chl_...
+            if (hasCfChlParam) {
+                (function monitorStuckCloudflareChallenge() {
+                    let bannerDismissed = false;
+                    let cspViolationDetected = false;
+
+                    document.addEventListener('securitypolicyviolation', (e) => {
+                        const blocked = (e && (e.blockedURI || e.violatedDirective)) || '';
+                        if (blocked.includes('cdn-cgi') || blocked.includes('cloudflare') || blocked.includes('script-src')) {
+                            cspViolationDetected = true;
+                        }
+                    }, { once: true });
+
+                    const removeCfBanner = () => {
+                        const existing = document.getElementById('fc-cf-blocked-banner');
+                        if (existing) existing.remove();
+                    };
+
+                    try {
+                        if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
+                            chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+                                if (msg && msg.type === 'FC_DEACTIVATE') {
+                                    removeCfBanner();
+                                    if (document.documentElement) {
+                                        delete document.documentElement.dataset.fcMounted;
+                                    }
+                                    sendResponse({ ok: true });
+                                }
+                                return false;
+                            });
+                        }
+                    } catch (e) { }
+
+                    document.addEventListener('fc-watchdog-ping', () => {
+                        try {
+                            if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id && document.documentElement) {
+                                document.documentElement.dataset.fcPong = '1';
+                            } else {
+                                removeCfBanner();
+                            }
+                        } catch (e) {
+                            removeCfBanner();
+                        }
+                    });
+
+                    const renderCfBlockedBanner = () => {
+                        if (bannerDismissed || !document.body || document.getElementById('fc-cf-blocked-banner')) return;
+
+                        try {
+                            if (!(typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id)) return;
+                            chrome.runtime.sendMessage(
+                                { type: 'CHECK_TAB_POWER', url: window.location.href },
+                                (res) => {
+                                    try {
+                                        if (chrome.runtime && chrome.runtime.lastError) return;
+                                        if (res && res.enabled === false) return;
+                                        if (bannerDismissed || document.getElementById('fc-cf-blocked-banner')) return;
+
+                                        if (document.documentElement) {
+                                            document.documentElement.dataset.fcMounted = 'true';
+                                        }
+
+                                        const cleanUrl = getCleanFilecryptUrl();
+                                        const banner = document.createElement('aside');
+                                        banner.id = 'fc-cf-blocked-banner';
+                                        banner.style.cssText = [
+                                            'display:block !important',
+                                            'visibility:visible !important',
+                                            'opacity:1 !important',
+                                            'position:fixed !important',
+                                            'top:24px !important',
+                                            'left:50% !important',
+                                            'transform:translateX(-50%) !important',
+                                            'z-index:2147483647 !important',
+                                            'width:500px !important',
+                                            'max-width:calc(100vw - 32px) !important',
+                                            'padding:16px 18px !important',
+                                            'background:rgb(23, 32, 54) !important',
+                                            'border:1px solid rgba(56, 189, 248, 0.55) !important',
+                                            'border-left:4px solid #38bdf8 !important',
+                                            'border-radius:10px !important',
+                                            'box-shadow:0 6px 20px rgba(15, 23, 42, 0.22) !important',
+                                            'font-family:system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important',
+                                            'color:#f1f5f9 !important',
+                                            'box-sizing:border-box !important',
+                                            'text-align:left !important'
+                                        ].join(';');
+
+                                        banner.innerHTML = `
+                                            <div style="display:flex !important;visibility:visible !important;align-items:center !important;justify-content:space-between !important;gap:12px !important;margin-bottom:10px !important;">
+                                                <div style="display:block !important;font-size:16px !important;font-weight:700 !important;color:#ffdb17 !important;line-height:1.3 !important;">
+                                                    🛡️ Stuck on Cloudflare Security Check?
+                                                </div>
+                                                <button id="fc-cf-banner-close" type="button" title="Dismiss" style="display:inline-flex !important;align-items:center !important;justify-content:center !important;font-family:inherit !important;background:rgba(255,255,255,0.07) !important;border:1px solid rgba(255,255,255,0.14) !important;border-radius:6px !important;color:#94a3b8 !important;width:24px !important;height:24px !important;cursor:pointer !important;font-size:12px !important;font-weight:700 !important;line-height:1 !important;flex-shrink:0 !important;">✕</button>
+                                            </div>
+                                            <div style="display:block !important;visibility:visible !important;font-size:13px !important;line-height:1.5 !important;color:#e4e9ef !important;margin-bottom:12px !important;">
+                                                <div style="display:block !important;margin-bottom:6px !important;">
+                                                    <strong style="color:#f8fafc !important;">1.</strong> Try clicking the clean container URL below to reload without the stuck token.
+                                                </div>
+                                                <div style="display:block !important;">
+                                                    <strong style="color:#f8fafc !important;">2.</strong> If it stays stuck, another ad-blocker's CSP/filter rule is blocking Cloudflare. Disable your other ad-blocker on <code style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace !important;background:rgba(255,255,255,0.08) !important;padding:1px 5px !important;border-radius:4px !important;color:#5bcdff !important;">${window.location.hostname}</code> <span style="color:#b4c4d9 !important;">(you can disable it temporarily and turn it back on right after Filecrypt loads — Filecrypt Decryptor also has a built-in Ad &amp; Popup Shield)</span>, then click the clean URL below:
+                                                </div>
+                                            </div>
+                                            <a id="fc-cf-clean-link" href="${cleanUrl}" style="display:block !important;visibility:visible !important;padding:8px 11px !important;background:rgba(56,189,248,0.11) !important;border:1px solid rgba(56,189,248,0.38) !important;border-radius:7px !important;color:#50c9ff !important;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace !important;font-size:12px !important;font-weight:600 !important;text-decoration:none !important;word-break:break-all !important;transition:background-color 0.15s ease,border-color 0.15s ease !important;">
+                                                🔗 ${cleanUrl}
+                                            </a>
+                                        `;
+
+                                        (document.documentElement || document.body).appendChild(banner);
+
+                                        const closeBtn = document.getElementById('fc-cf-banner-close');
+                                        if (closeBtn) {
+                                            closeBtn.addEventListener('click', () => {
+                                                bannerDismissed = true;
+                                                removeCfBanner();
+                                            });
+                                        }
+
+                                        const cleanLink = document.getElementById('fc-cf-clean-link');
+                                        if (cleanLink) {
+                                            cleanLink.addEventListener('mouseenter', () => {
+                                                cleanLink.style.background = 'rgba(56,189,248,0.2)';
+                                                cleanLink.style.borderColor = '#38bdf8';
+                                            });
+                                            cleanLink.addEventListener('mouseleave', () => {
+                                                cleanLink.style.background = 'rgba(56,189,248,0.11)';
+                                                cleanLink.style.borderColor = 'rgba(56,189,248,0.38)';
+                                            });
+                                            cleanLink.addEventListener('click', (e) => {
+                                                e.preventDefault();
+                                                window.location.replace(cleanUrl);
+                                            });
+                                        }
+                                    } catch (e) { }
+                                }
+                            );
+                        } catch (e) { }
+                    };
+
+                    let readyTs = document.readyState === 'complete' ? performance.now() : null;
+                    const checkTimer = setInterval(() => {
+                        if (!isCloudflareChallengeScreen() || !window.location.search.includes('__cf_chl_')) {
+                            clearInterval(checkTimer);
+                            removeCfBanner();
+                            return;
+                        }
+
+                        const visibleWidget = document.querySelector(
+                            'iframe[src*="challenges.cloudflare.com"], iframe[id^="cf-chl-widget"], .cf-turnstile iframe'
+                        );
+                        if (visibleWidget) {
+                            const rect = visibleWidget.getBoundingClientRect();
+                            if (rect.width > 10 && rect.height > 10) {
+                                removeCfBanner();
+                                return;
+                            }
+                        }
+
+                        if (readyTs === null) {
+                            if (document.readyState === 'complete') {
+                                readyTs = performance.now();
+                            }
+                            return;
+                        }
+
+                        const stuckElapsed = performance.now() - readyTs;
+                        const thresholdMs = cspViolationDetected ? 2400 : 3000;
+                        if (stuckElapsed >= thresholdMs) {
+                            renderCfBlockedBanner();
+                        }
+                    }, 250);
+                })();
+            }
+            return;
+        }
     }
 
     const INSTANCE_ID = `fc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;

@@ -18,6 +18,7 @@
 // ==============================================================================
 
 const RULE_ID_BASE_UNFRAME = 900;
+const RULE_ID_MAIN_CSP_STRIP = 901;
 const AD_RULE_BASE_ID = 910;
 const JOB_RULE_BASE_ID = 2000;
 
@@ -131,7 +132,7 @@ function parseFilecryptUrlInfo(url) {
 
     info.isFilecrypt = true;
     info.isCloudflare = u.search.includes('__cf_chl_') || u.pathname.startsWith('/cdn-cgi/');
-    info.isInjectable = !info.isCloudflare;
+    info.isInjectable = !u.pathname.startsWith('/cdn-cgi/');
 
     const cleanPath = u.pathname.replace(/\/+$/, '');
     const m = cleanPath.match(/^\/container\/([a-z0-9_-]+?)(?:\.html)?$/i);
@@ -633,6 +634,7 @@ async function ensureBaseAndAdRules(forceRebuild = false) {
 
   const expectedIds = [
     RULE_ID_BASE_UNFRAME,
+    RULE_ID_MAIN_CSP_STRIP,
     ...AD_KEYWORDS.map((_, idx) => AD_RULE_BASE_ID + idx)
   ];
 
@@ -661,6 +663,21 @@ async function ensureBaseAndAdRules(forceRebuild = false) {
       }
 
       const addRules = [
+        {
+          id: RULE_ID_MAIN_CSP_STRIP,
+          priority: 500,
+          action: {
+            type: 'modifyHeaders',
+            responseHeaders: [
+              { header: 'content-security-policy', operation: 'remove' },
+              { header: 'content-security-policy-report-only', operation: 'remove' }
+            ]
+          },
+          condition: {
+            requestDomains: FILECRYPT_DOMAINS,
+            resourceTypes: ['main_frame']
+          }
+        },
         {
           id: RULE_ID_BASE_UNFRAME,
           priority: 50,

@@ -113,6 +113,7 @@
             });
 
             [
+                'fc-cf-blocked-banner',
                 'fc-captcha-overlay',
                 'fc-update-modal-overlay',
                 'fc-float-toast',
@@ -470,6 +471,12 @@
 
     const onReady = (isInitialLoad) => {
         if (!shield.active) return;
+        if (
+            document.title === 'Just a moment...' &&
+            !document.querySelector('#page, form#cform, .protection, .window.container')
+        ) {
+            return;
+        }
         shield.cleanAds();
         shield.startObserver();
 
