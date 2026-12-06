@@ -20,9 +20,12 @@
 (() => {
     'use strict';
 
+    const lowerPath = window.location.pathname.toLowerCase();
     if (
         window.location.search.includes('__cf_chl_') ||
-        window.location.pathname.startsWith('/cdn-cgi/')
+        lowerPath.startsWith('/cdn-cgi/') ||
+        lowerPath.startsWith('/helper.html') ||
+        lowerPath.startsWith('/dlc/')
     ) {
         return;
     }
@@ -451,6 +454,43 @@
             if (!currentShield || !currentShield.active || window.__FC_ALLOW_POPUPS__) {
                 return origOpen.apply(window, arguments);
             }
+            const urlStr = typeof url === 'string' ? url : String(url || '');
+            const isDlcUrl =
+                /^(?:https?:)?\/\/([a-z0-9-]+\.)*filecrypt\.[a-z]+\/DLC\/[^?#]+\.dlc(?:[?#].*)?$/i.test(urlStr) ||
+                /^\/?DLC\/[^?#]+\.dlc(?:[?#].*)?$/i.test(urlStr);
+            if (isDlcUrl) {
+                try {
+                    const a = document.createElement('a');
+                    a.href = urlStr;
+                    a.setAttribute('download', '');
+                    a.style.display = 'none';
+                    const hostNode = document.body || document.documentElement;
+                    if (hostNode && origAnchorClick) {
+                        hostNode.appendChild(a);
+                        origAnchorClick.call(a);
+                        a.remove();
+                        return null;
+                    }
+                } catch (e) { }
+                return origOpen.apply(window, arguments);
+            }
+            const isCnlHelper =
+                target === 'CNL' ||
+                /^(?:https?:)?\/\/([a-z0-9-]+\.)*filecrypt\.[a-z]+\/helper\.html(?:[?#].*)?$/i.test(urlStr) ||
+                /^\/?helper\.html(?:[?#].*)?$/i.test(urlStr);
+            if (isCnlHelper) {
+                const win = origOpen.apply(window, arguments);
+                if (win) return win;
+                try {
+                    document.dispatchEvent(new CustomEvent('fc-cnl-popup-blocked'));
+                } catch (e) { }
+                return {
+                    postMessage() { },
+                    focus() { },
+                    close() { },
+                    closed: true
+                };
+            }
             return null;
         };
 
@@ -463,6 +503,14 @@
                     }
                     const href = (this.getAttribute('href') || this.href || '').toLowerCase();
                     const target = (this.getAttribute('target') || '').toLowerCase();
+                    const isLegitDownload =
+                        href.startsWith('blob:') ||
+                        href.startsWith('data:') ||
+                        /\/dlc\/[^?#]+\.dlc/i.test(href) ||
+                        (this.hasAttribute('download') && !href.includes('/link/') && !href.includes('/duck/'));
+                    if (isLegitDownload) {
+                        return origAnchorClick.apply(this, arguments);
+                    }
                     const isCaptchaOnly =
                         !!document.querySelector('form#cform, .protection') &&
                         !document.querySelector('table tbody tr td.status, table tbody tr td[title]');
@@ -560,6 +608,36 @@
         } catch (e) { }
     }
 
+    // Structural capture-phase bypass: window(capture) always executes before any
+    // document(capture) click-hijack / ad-gate listener attached by Filecrypt.
+    window.addEventListener('click', (e) => {
+        if (!shield.active || !e.isTrusted || e.button !== 0) return;
+        const target = e.target;
+        if (!target || typeof target.closest !== 'function') return;
+
+        const btn = target.closest('.butt1ns button.dlcdownload, .butt1ns button.cnl, .butt1ns #cnl_btn, form.cnlform button');
+        if (!btn || btn.getAttribute(SHIELD_HIDDEN_ATTR) === '1') return;
+        if ((btn.getAttribute('title') || '').toLowerCase() === 'block this!') return;
+
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        e.preventDefault();
+
+        if (typeof btn.onclick === 'function') {
+            try { btn.onclick.call(btn, e); } catch (err) { }
+            return;
+        }
+
+        const form = btn.closest('form.cnlform') || btn.form;
+        if (form) {
+            if (typeof form.onsubmit === 'function') {
+                try { form.onsubmit.call(form, e); } catch (err) { }
+            } else if (typeof form.requestSubmit === 'function') {
+                try { form.requestSubmit(btn); } catch (err) { }
+            }
+        }
+    }, { capture: true, signal: instanceAbortController.signal });
+
     // Listen for shield toggle & explicit DOM cleanup requests from content.js
     document.addEventListener('fc-shield-toggle', (e) => {
         let shouldEnable = Boolean(
@@ -596,7 +674,7 @@
         }, { signal: instanceAbortController.signal });
     }
 
-    const onReady = (isInitialLoad) => {
+    const onReady = () => {
         if (!shield.active) return;
         if (
             document.title === 'Just a moment...' &&
@@ -606,31 +684,14 @@
         }
         shield.cleanAds();
         shield.startObserver();
-
-        // Only sweep native Filecrypt ad timers ONCE during initial document load.
-        // Never sweep during dynamic OFF -> ON re-injection (Blink/Gecko share timer IDs per window).
-        if (isInitialLoad && !window.__FC_TIMERS_SWEPT__ && !document.getElementById('fc-decryptor-styles')) {
-            const hasRealTable = !!document.querySelector('table tbody tr td.status, table tbody tr td[title]');
-            if (hasRealTable) {
-                window.__FC_TIMERS_SWEPT__ = true;
-                try {
-                    const highestId = window.setTimeout(() => { }, 0);
-                    for (let i = 0; i <= highestId; i++) {
-                        if (i === shield.watchdogTimerId) continue;
-                        window.clearTimeout(i);
-                        window.clearInterval(i);
-                    }
-                } catch (e) { }
-            }
-        }
     };
 
     if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', () => onReady(true), {
+        document.addEventListener('DOMContentLoaded', onReady, {
             once: true,
             signal: instanceAbortController.signal
         });
     } else {
-        onReady(false);
+        onReady();
     }
 })();

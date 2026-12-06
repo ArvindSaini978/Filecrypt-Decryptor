@@ -20,7 +20,12 @@
 (function () {
     'use strict';
 
-    if (window.location.pathname.startsWith('/cdn-cgi/')) {
+    const lowerPath = window.location.pathname.toLowerCase();
+    if (
+        lowerPath.startsWith('/cdn-cgi/') ||
+        lowerPath.startsWith('/helper.html') ||
+        lowerPath.startsWith('/dlc/')
+    ) {
         return;
     }
 
@@ -62,47 +67,82 @@
             // Only show the helper banner if the page is genuinely stuck on ?__cf_chl_...
             if (hasCfChlParam) {
                 (function monitorStuckCloudflareChallenge() {
+                    const cfInstanceId = `fc_cf_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+                    document.dispatchEvent(new CustomEvent('fc-force-teardown', { detail: cfInstanceId }));
+
+                    const cfAbort = new AbortController();
                     let bannerDismissed = false;
                     let cspViolationDetected = false;
-
-                    document.addEventListener('securitypolicyviolation', (e) => {
-                        const blocked = (e && (e.blockedURI || e.violatedDirective)) || '';
-                        if (blocked.includes('cdn-cgi') || blocked.includes('cloudflare') || blocked.includes('script-src')) {
-                            cspViolationDetected = true;
-                        }
-                    }, { once: true });
+                    let checkTimer = null;
 
                     const removeCfBanner = () => {
                         const existing = document.getElementById('fc-cf-blocked-banner');
                         if (existing) existing.remove();
                     };
 
+                    const onCfRuntimeMessage = (msg, _sender, sendResponse) => {
+                        if (!msg) return false;
+                        if (msg.type === 'FC_PING') {
+                            sendResponse({ ok: true, active: !bannerDismissed, instanceId: cfInstanceId });
+                            return false;
+                        }
+                        if (msg.type === 'FC_DEACTIVATE') {
+                            stopMonitoring();
+                            sendResponse({ ok: true });
+                            return false;
+                        }
+                        return false;
+                    };
+
+                    const stopMonitoring = () => {
+                        if (bannerDismissed) return;
+                        bannerDismissed = true;
+                        if (checkTimer !== null) {
+                            clearInterval(checkTimer);
+                            checkTimer = null;
+                        }
+                        cfAbort.abort();
+                        try {
+                            if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
+                                chrome.runtime.onMessage.removeListener(onCfRuntimeMessage);
+                            }
+                        } catch (e) { }
+                        removeCfBanner();
+                        if (document.documentElement) {
+                            delete document.documentElement.dataset.fcMounted;
+                        }
+                    };
+
+                    document.addEventListener('securitypolicyviolation', (e) => {
+                        const blocked = (e && (e.blockedURI || e.violatedDirective)) || '';
+                        if (blocked.includes('cdn-cgi') || blocked.includes('cloudflare') || blocked.includes('script-src')) {
+                            cspViolationDetected = true;
+                        }
+                    }, { once: true, signal: cfAbort.signal });
+
                     try {
                         if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
-                            chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-                                if (msg && msg.type === 'FC_DEACTIVATE') {
-                                    removeCfBanner();
-                                    if (document.documentElement) {
-                                        delete document.documentElement.dataset.fcMounted;
-                                    }
-                                    sendResponse({ ok: true });
-                                }
-                                return false;
-                            });
+                            chrome.runtime.onMessage.addListener(onCfRuntimeMessage);
                         }
                     } catch (e) { }
+
+                    document.addEventListener('fc-force-teardown', (e) => {
+                        if (e && typeof e.detail === 'string' && e.detail !== cfInstanceId) {
+                            stopMonitoring();
+                        }
+                    }, { signal: cfAbort.signal });
 
                     document.addEventListener('fc-watchdog-ping', () => {
                         try {
                             if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id && document.documentElement) {
                                 document.documentElement.dataset.fcPong = '1';
                             } else {
-                                removeCfBanner();
+                                stopMonitoring();
                             }
                         } catch (e) {
-                            removeCfBanner();
+                            stopMonitoring();
                         }
-                    });
+                    }, { signal: cfAbort.signal });
 
                     const renderCfBlockedBanner = () => {
                         if (bannerDismissed || !document.body || document.getElementById('fc-cf-blocked-banner')) return;
@@ -172,8 +212,7 @@
                                         const closeBtn = document.getElementById('fc-cf-banner-close');
                                         if (closeBtn) {
                                             closeBtn.addEventListener('click', () => {
-                                                bannerDismissed = true;
-                                                removeCfBanner();
+                                                stopMonitoring();
                                             });
                                         }
 
@@ -199,10 +238,9 @@
                     };
 
                     let readyTs = document.readyState === 'complete' ? performance.now() : null;
-                    const checkTimer = setInterval(() => {
-                        if (!isCloudflareChallengeScreen() || !window.location.search.includes('__cf_chl_')) {
-                            clearInterval(checkTimer);
-                            removeCfBanner();
+                    checkTimer = setInterval(() => {
+                        if (bannerDismissed || !isCloudflareChallengeScreen() || !window.location.search.includes('__cf_chl_')) {
+                            stopMonitoring();
                             return;
                         }
 
@@ -519,8 +557,28 @@
         }
     }, { signal: abortController.signal });
 
+    document.addEventListener('fc-cnl-popup-blocked', () => {
+        if (isTornDown) return;
+        showToast(
+            "Click'n Load Popup Blocked by Browser",
+            'Allow pop-ups for this site in your address bar to use JDownloader CNL, or use "Copy Links" in the toolbar.',
+            'warn',
+            6000
+        );
+    }, { signal: abortController.signal });
+
     window.addEventListener('focus', checkContextAlive, { signal: abortController.signal });
-    window.addEventListener('pageshow', checkContextAlive, { signal: abortController.signal });
+    window.addEventListener('pageshow', (e) => {
+        checkContextAlive();
+        if (isTornDown || !isExtensionContextValid()) return;
+        if (e && e.persisted) {
+            checkTabPowerAllowed().then((allowed) => {
+                if (!isTornDown && !allowed) {
+                    teardownDecryptor();
+                }
+            });
+        }
+    }, { signal: abortController.signal });
     document.addEventListener('visibilitychange', () => {
         if (!document.hidden) checkContextAlive();
     }, { signal: abortController.signal });
@@ -2150,6 +2208,8 @@
 
             row.addEventListener('click', (e) => {
                 if (isTornDown || e.target.closest('a, button, select')) return;
+                const sel = window.getSelection ? window.getSelection().toString().trim() : '';
+                if (sel.length > 0) return;
                 document.querySelectorAll('tr.fc-row-pinned').forEach(r => {
                     if (r !== row) r.classList.remove('fc-row-pinned');
                 });

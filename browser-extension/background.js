@@ -911,6 +911,9 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 // Keep toolbar icon & BFCache tabs synced on tab navigation / URL updates
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   if (!tab) return;
+  if (changeInfo.status === 'loading') {
+    cleanupJobsForTab(tabId);
+  }
   await ensurePowerStateLoaded();
   const info = parseFilecryptUrlInfo(tab.url);
 
@@ -924,7 +927,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
     updateActionIconForTab(tabId, tab.url);
   }
 
-  if (changeInfo.status === 'complete' && !tab.discarded && info.isInjectable) {
+  if ((changeInfo.status === 'complete' || (changeInfo.url && tab.status === 'complete')) && !tab.discarded && info.isInjectable) {
     if (isEffectiveTabEnabled(tabId, tab.url)) {
       injectIntoTab(tabId, tab.url);
     } else {
@@ -1259,7 +1262,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({ ok: false, error: 'Job not found' });
       return false;
     }
-    job.goUrl = msg.goUrl;
+    const rawGoUrl = typeof msg.goUrl === 'string' ? msg.goUrl.trim() : '';
+    if (!/^https?:\/\//i.test(rawGoUrl)) {
+      sendResponse({ ok: false, error: 'Invalid goUrl' });
+      return false;
+    }
+    job.goUrl = rawGoUrl;
 
     chrome.declarativeNetRequest
       .updateSessionRules({
@@ -1280,13 +1288,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               ]
             },
             condition: {
-              urlFilter: msg.goUrl,
+              urlFilter: rawGoUrl,
               resourceTypes: ['xmlhttprequest', 'sub_frame', 'other']
             }
           }
         ]
       })
-      .then(() => sendResponse({ ok: true }))
+      .then(() => {
+        // Guard against race where END_JOB / cleanupJobsForTab ran while updateSessionRules was in flight
+        if (activeJobs.get(msg.jobId) !== job) {
+          chrome.declarativeNetRequest
+            .updateSessionRules({ removeRuleIds: [job.ruleId] })
+            .catch(() => { });
+          sendResponse({ ok: false, error: 'Job ended before rule bound' });
+          return;
+        }
+        sendResponse({ ok: true });
+      })
       .catch((err) => sendResponse({ ok: false, error: String(err) }));
     return true;
   }
