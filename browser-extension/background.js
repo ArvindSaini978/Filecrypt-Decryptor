@@ -77,7 +77,10 @@ const AD_KEYWORDS = [
   'this-is-not-tracking.php',
   'bla3.php',
   'meh.php',
-  'muh2.php'
+  'muh2.php',
+  'oxo.php',
+  'something.php',
+  '/duck/'
 ];
 
 const activeJobs = new Map();
@@ -629,25 +632,41 @@ async function syncAllTabActionIcons() {
 // ============================================================================
 // DNR SESSION RULES & TAB RECONCILIATION
 // ============================================================================
+async function isAdBlockSettingEnabled() {
+  try {
+    const res = await chrome.storage.local.get(['fc_settings']);
+    const s = res && res.fc_settings;
+    if (s && typeof s === 'object' && typeof s.blockAds === 'boolean') {
+      return s.blockAds;
+    }
+  } catch { }
+  return true;
+}
+
 async function ensureBaseAndAdRules(forceRebuild = false) {
   await ensurePowerStateLoaded();
+  const blockAdsEnabled = await isAdBlockSettingEnabled();
 
-  const expectedIds = [
+  const allPossibleIds = [
     RULE_ID_BASE_UNFRAME,
     RULE_ID_MAIN_CSP_STRIP,
     ...AD_KEYWORDS.map((_, idx) => AD_RULE_BASE_ID + idx)
   ];
 
-  // When globally disabled, remove base & ad DNR rules so global OFF truly pauses everything
+  // When globally disabled, remove all base & ad DNR rules
   if (!powerState.globalEnabled) {
     baseRulesPromise = null;
     try {
       await chrome.declarativeNetRequest.updateSessionRules({
-        removeRuleIds: expectedIds
+        removeRuleIds: allPossibleIds
       });
     } catch { }
     return;
   }
+
+  const expectedIds = blockAdsEnabled
+    ? allPossibleIds
+    : [RULE_ID_BASE_UNFRAME];
 
   if (baseRulesPromise && !forceRebuild) {
     return baseRulesPromise;
@@ -659,64 +678,68 @@ async function ensureBaseAndAdRules(forceRebuild = false) {
         const existingRules = await chrome.declarativeNetRequest.getSessionRules();
         const existingIdSet = new Set(existingRules.map((r) => r.id));
         const allPresent = expectedIds.every((id) => existingIdSet.has(id));
-        if (allPresent) return;
+        const noExtraAdRules = blockAdsEnabled || !existingIdSet.has(AD_RULE_BASE_ID);
+        if (allPresent && noExtraAdRules) return;
       }
 
-      const addRules = [
-        {
-          id: RULE_ID_MAIN_CSP_STRIP,
-          priority: 500,
-          action: {
-            type: 'modifyHeaders',
-            responseHeaders: [
-              { header: 'content-security-policy', operation: 'remove' },
-              { header: 'content-security-policy-report-only', operation: 'remove' }
-            ]
-          },
-          condition: {
-            requestDomains: FILECRYPT_DOMAINS,
-            resourceTypes: ['main_frame']
-          }
+      const unframeRule = {
+        id: RULE_ID_BASE_UNFRAME,
+        priority: 50,
+        action: {
+          type: 'modifyHeaders',
+          requestHeaders: [
+            { header: 'Sec-Fetch-Mode', operation: 'set', value: 'navigate' },
+            { header: 'Sec-Fetch-Dest', operation: 'set', value: 'document' },
+            { header: 'Sec-Fetch-Site', operation: 'set', value: 'same-origin' },
+            { header: 'Sec-Fetch-User', operation: 'set', value: '?1' },
+            { header: 'Upgrade-Insecure-Requests', operation: 'set', value: '1' }
+          ],
+          responseHeaders: [
+            { header: 'x-frame-options', operation: 'remove' },
+            { header: 'content-security-policy', operation: 'remove' },
+            { header: 'cross-origin-opener-policy', operation: 'remove' },
+            { header: 'cross-origin-embedder-policy', operation: 'remove' },
+            { header: 'cross-origin-resource-policy', operation: 'remove' }
+          ]
         },
-        {
-          id: RULE_ID_BASE_UNFRAME,
-          priority: 50,
-          action: {
-            type: 'modifyHeaders',
-            requestHeaders: [
-              { header: 'Sec-Fetch-Mode', operation: 'set', value: 'navigate' },
-              { header: 'Sec-Fetch-Dest', operation: 'set', value: 'document' },
-              { header: 'Sec-Fetch-Site', operation: 'set', value: 'same-origin' },
-              { header: 'Sec-Fetch-User', operation: 'set', value: '?1' },
-              { header: 'Upgrade-Insecure-Requests', operation: 'set', value: '1' }
-            ],
-            responseHeaders: [
-              { header: 'x-frame-options', operation: 'remove' },
-              { header: 'content-security-policy', operation: 'remove' },
-              { header: 'cross-origin-opener-policy', operation: 'remove' },
-              { header: 'cross-origin-embedder-policy', operation: 'remove' },
-              { header: 'cross-origin-resource-policy', operation: 'remove' }
-            ]
+        condition: {
+          regexFilter: '^https?://([a-z0-9-]+\\.)*filecrypt\\.[a-z]+/(Link|Go)/',
+          resourceTypes: ['sub_frame']
+        }
+      };
+
+      const adAndCspRules = blockAdsEnabled
+        ? [
+          {
+            id: RULE_ID_MAIN_CSP_STRIP,
+            priority: 500,
+            action: {
+              type: 'modifyHeaders',
+              responseHeaders: [
+                { header: 'content-security-policy', operation: 'remove' },
+                { header: 'content-security-policy-report-only', operation: 'remove' }
+              ]
+            },
+            condition: {
+              requestDomains: FILECRYPT_DOMAINS,
+              resourceTypes: ['main_frame']
+            }
           },
-          condition: {
-            regexFilter: '^https?://([a-z0-9-]+\\.)*filecrypt\\.[a-z]+/(Link|Go)/',
-            resourceTypes: ['sub_frame']
-          }
-        },
-        ...AD_KEYWORDS.map((kw, idx) => ({
-          id: AD_RULE_BASE_ID + idx,
-          priority: 300,
-          action: { type: 'block' },
-          condition: {
-            urlFilter: `*${kw}*`,
-            initiatorDomains: FILECRYPT_DOMAINS
-          }
-        }))
-      ];
+          ...AD_KEYWORDS.map((kw, idx) => ({
+            id: AD_RULE_BASE_ID + idx,
+            priority: 300,
+            action: { type: 'block' },
+            condition: {
+              urlFilter: `*${kw}*`,
+              initiatorDomains: FILECRYPT_DOMAINS
+            }
+          }))
+        ]
+        : [];
 
       await chrome.declarativeNetRequest.updateSessionRules({
-        removeRuleIds: expectedIds,
-        addRules: addRules
+        removeRuleIds: allPossibleIds,
+        addRules: [unframeRule, ...adAndCspRules]
       });
     } catch (err) {
       baseRulesPromise = null;
@@ -861,9 +884,15 @@ if (chrome.permissions && chrome.permissions.onRemoved) {
   });
 }
 
-// Handle storage wipes (Ctrl+Shift+Del) or external power state changes
+// Handle storage wipes (Ctrl+Shift+Del), ad-shield setting toggles, or external power state changes
 chrome.storage.onChanged.addListener((changes, areaName) => {
-  if (areaName !== 'local' || !changes || !(POWER_STORAGE_KEY in changes)) return;
+  if (areaName !== 'local' || !changes) return;
+  if ('fc_settings' in changes) {
+    enqueuePowerOp(async () => {
+      await ensureBaseAndAdRules(true);
+    });
+  }
+  if (!(POWER_STORAGE_KEY in changes)) return;
   enqueuePowerOp(async () => {
     await ensurePowerStateLoaded();
     const rawNew = changes[POWER_STORAGE_KEY].newValue;

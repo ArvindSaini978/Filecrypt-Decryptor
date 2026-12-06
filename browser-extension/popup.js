@@ -27,7 +27,8 @@
         skipOffline: false,
         autoCopy: false,
         checkForUpdates: true,
-        debugMode: false
+        debugMode: false,
+        blockAds: true
     };
 
     const CONCURRENCY_LABELS = {
@@ -57,7 +58,8 @@
             skipOffline: Boolean(merged.skipOffline),
             autoCopy: Boolean(merged.autoCopy),
             checkForUpdates: Boolean(merged.checkForUpdates),
-            debugMode: Boolean(merged.debugMode)
+            debugMode: Boolean(merged.debugMode),
+            blockAds: Boolean(merged.blockAds)
         };
     }
 
@@ -70,7 +72,8 @@
             a.skipOffline !== b.skipOffline ||
             a.autoCopy !== b.autoCopy ||
             a.checkForUpdates !== b.checkForUpdates ||
-            a.debugMode !== b.debugMode
+            a.debugMode !== b.debugMode ||
+            a.blockAds !== b.blockAds
         );
     }
 
@@ -135,6 +138,7 @@
     const setAutoCopy = document.getElementById('pop-set-autocopy');
     const setUpdates = document.getElementById('pop-set-updates');
     const setDebug = document.getElementById('pop-set-debug');
+    const setBlockAds = document.getElementById('pop-set-blockads');
 
     const restoreBtn = document.getElementById('pop-restore-btn');
     const restoreFill = document.getElementById('pop-restore-fill');
@@ -491,6 +495,9 @@
         setAutoCopy.classList.toggle('on', Boolean(settings.autoCopy));
         setUpdates.classList.toggle('on', Boolean(settings.checkForUpdates));
         setDebug.classList.toggle('on', Boolean(settings.debugMode));
+        if (setBlockAds) {
+            setBlockAds.classList.toggle('on', Boolean(settings.blockAds));
+        }
 
         if (!settings.checkForUpdates) {
             renderUpdateNotification(null, false);
@@ -575,6 +582,13 @@
         settings.debugMode = !settings.debugMode;
         saveSettings();
     });
+
+    if (setBlockAds) {
+        setBlockAds.addEventListener('click', () => {
+            settings.blockAds = !settings.blockAds;
+            saveSettings();
+        });
+    }
 
     function cancelHoldRestore(wasShortClick = false) {
         if (restoreHoldAnim) {

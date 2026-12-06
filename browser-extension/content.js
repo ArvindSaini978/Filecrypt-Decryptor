@@ -272,7 +272,8 @@
         skipOffline: false,
         autoCopy: false,
         checkForUpdates: true,
-        debugMode: false
+        debugMode: false,
+        blockAds: true
     };
 
     function normalizeSettings(raw) {
@@ -287,7 +288,8 @@
             skipOffline: Boolean(merged.skipOffline),
             autoCopy: Boolean(merged.autoCopy),
             checkForUpdates: Boolean(merged.checkForUpdates),
-            debugMode: Boolean(merged.debugMode)
+            debugMode: Boolean(merged.debugMode),
+            blockAds: Boolean(merged.blockAds)
         };
     }
 
@@ -300,7 +302,8 @@
             a.skipOffline !== b.skipOffline ||
             a.autoCopy !== b.autoCopy ||
             a.checkForUpdates !== b.checkForUpdates ||
-            a.debugMode !== b.debugMode
+            a.debugMode !== b.debugMode ||
+            a.blockAds !== b.blockAds
         );
     }
 
@@ -680,6 +683,9 @@
     style.id = 'fc-decryptor-styles';
     styleEl = style;
     style.textContent = `
+        *, *::before, *::after {
+            corner-shape: round !important;
+        }
         .fc-orig-hidden {
             display: none !important;
         }
@@ -704,9 +710,13 @@
         tbody tr td[title] {
             color: #cbd5e1 !important;
         }
+        tbody tr,
         tbody tr td,
         tbody tr td[title] {
             font-weight: 500 !important;
+            filter: none !important;
+            backdrop-filter: none !important;
+            -webkit-backdrop-filter: none !important;
             transition: background-color 0.14s ease, color 0.14s ease, text-shadow 0.14s ease !important;
         }
         tbody tr > td {
@@ -745,8 +755,11 @@
             border-spacing: 0 !important;
         }
         #page, #box_content, .box_small, .div_window_container,
-        .content.big, .box.small, .window.container {
+        .content.big, .box.small, .window.container,
+        .window.container.mostonline, table, thead, tbody, tr, td {
             overflow: visible !important;
+            clip-path: none !important;
+            contain: none !important;
         }
         tbody tr {
             position: relative !important;
@@ -782,7 +795,7 @@
         }
 
         /* 14x14px Native-Sized Status Icons: Green Circle vs Red Triangle */
-        tbody tr.fc-row-offline > td {
+        html[data-fc-skip-offline="true"] tbody tr.fc-row-offline > td {
             opacity: 0.62;
         }
         td.status {
@@ -2315,7 +2328,7 @@
             <div class="fc-set-row">
                 <div class="fc-set-label">
                     <span>Skip Offline Links</span>
-                    <small>Skip rows with red triangle icon</small>
+                    <small>Dim &amp; skip offline rows in batch decrypt</small>
                 </div>
                 <div id="fc-set-skip-offline" class="fc-toggle-switch"></div>
             </div>
@@ -2344,6 +2357,14 @@
                 <div id="fc-set-debug" class="fc-toggle-switch"></div>
             </div>
 
+            <div class="fc-set-row">
+                <div class="fc-set-label">
+                    <span>Ad &amp; Popup Shield</span>
+                    <small>Block ads, popups &amp; audio (disable if conflicting)</small>
+                </div>
+                <div id="fc-set-blockads" class="fc-toggle-switch"></div>
+            </div>
+
             <div class="fc-set-footer">
                 <button id="fc-restore-defaults-btn" type="button" class="fc-btn-base state-default">
                     <div id="fc-restore-hold-fill"></div>
@@ -2366,6 +2387,7 @@
         const setAutoCopy = document.getElementById('fc-set-autocopy');
         const setUpdates = document.getElementById('fc-set-updates');
         const setDebug = document.getElementById('fc-set-debug');
+        const setBlockAds = document.getElementById('fc-set-blockads');
         const restoreDefaultsBtn = document.getElementById('fc-restore-defaults-btn');
         const restoreHoldFill = document.getElementById('fc-restore-hold-fill');
         const restoreLabel = document.getElementById('fc-restore-label');
@@ -2393,9 +2415,19 @@
             setAutoSelect.classList.toggle('on', Boolean(settings.autoDecryptOnSelect));
             setCnl.classList.toggle('on', Boolean(settings.instantCnl));
             setSkipOffline.classList.toggle('on', Boolean(settings.skipOffline));
+            if (document.documentElement) {
+                if (settings.skipOffline) {
+                    document.documentElement.dataset.fcSkipOffline = 'true';
+                } else {
+                    delete document.documentElement.dataset.fcSkipOffline;
+                }
+            }
             setAutoCopy.classList.toggle('on', Boolean(settings.autoCopy));
             setUpdates.classList.toggle('on', Boolean(settings.checkForUpdates));
             setDebug.classList.toggle('on', Boolean(settings.debugMode));
+            if (setBlockAds) {
+                setBlockAds.classList.toggle('on', Boolean(settings.blockAds));
+            }
             if (!settings.checkForUpdates && updatePill) {
                 updatePill.style.display = 'none';
                 const openModal = document.getElementById('fc-update-modal-overlay');
@@ -2437,6 +2469,9 @@
         onSettingsExternalSync = (prevSettings, nextSettings) => {
             if (isTornDown) return;
             syncSettingsUI();
+            if (prevSettings.blockAds !== nextSettings.blockAds) {
+                setShieldActive(Boolean(nextSettings.blockAds));
+            }
             if (prevSettings.instantCnl !== nextSettings.instantCnl) {
                 handleCnlToggleChange();
             }
@@ -2610,6 +2645,15 @@
             saveSettings(`Debug Logging Mode: ${settings.debugMode ? 'ON' : 'OFF'}`);
         });
 
+        if (setBlockAds) {
+            setBlockAds.addEventListener('click', () => {
+                settings.blockAds = !settings.blockAds;
+                syncSettingsUI();
+                setShieldActive(Boolean(settings.blockAds));
+                saveSettings(`Ad & Popup Shield: ${settings.blockAds ? 'ON' : 'OFF'}`);
+            });
+        }
+
         const RESTORE_HOLD_MS = 1800;
 
         function cancelHoldRestore(wasShortClick = false) {
@@ -2660,6 +2704,9 @@
                     syncSettingsUI();
                 }, 1600);
 
+                if (prevSettings.blockAds !== settings.blockAds) {
+                    setShieldActive(Boolean(settings.blockAds));
+                }
                 if (prevSettings.instantCnl !== settings.instantCnl) {
                     handleCnlToggleChange();
                 }
@@ -4110,10 +4157,12 @@
             teardownDecryptor();
             return;
         }
+        await loadSettings();
+        if (isTornDown || !isExtensionContextValid()) return;
         if (document.documentElement) {
             document.documentElement.dataset.fcMounted = 'true';
         }
-        setShieldActive(true);
+        setShieldActive(Boolean(settings.blockAds));
         const staleStyle = document.getElementById('fc-decryptor-styles');
         if (staleStyle) staleStyle.remove();
         const styleTarget = document.head || document.documentElement;

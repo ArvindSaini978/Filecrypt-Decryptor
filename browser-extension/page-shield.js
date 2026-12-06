@@ -46,6 +46,10 @@
     if (!window.__FC_NATIVE_APIS__) {
         const nativeApis = {
             open: window.open,
+            anchorClick:
+                typeof HTMLAnchorElement !== 'undefined' && HTMLAnchorElement.prototype
+                    ? HTMLAnchorElement.prototype.click
+                    : null,
             play:
                 typeof HTMLMediaElement !== 'undefined' && HTMLMediaElement.prototype
                     ? HTMLMediaElement.prototype.play
@@ -58,6 +62,10 @@
             webkitAudioCtxResume:
                 typeof window.webkitAudioContext === 'function' && window.webkitAudioContext.prototype
                     ? window.webkitAudioContext.prototype.resume
+                    : null,
+            audioNodeConnect:
+                typeof window.AudioNode === 'function' && window.AudioNode.prototype
+                    ? window.AudioNode.prototype.connect
                     : null
         };
         try {
@@ -74,16 +82,38 @@
 
     const {
         open: origOpen,
+        anchorClick: origAnchorClick,
         play: origPlay,
         Audio: OrigAudio,
         audioCtxResume: origAudioCtxResume,
-        webkitAudioCtxResume: origWebkitAudioCtxResume
+        webkitAudioCtxResume: origWebkitAudioCtxResume,
+        audioNodeConnect: origAudioNodeConnect
     } = window.__FC_NATIVE_APIS__;
 
     const SHIELD_STYLE_ID = 'fc-shield-style';
     const SHIELD_HIDDEN_ATTR = 'data-fc-shield-hidden';
-    const AD_SELECTOR =
-        '#ddownload-rect, [id*="-rect"], [class*="sponsor"], iframe[src*="werbemanager"], iframe[src*="popads"], iframe[src*="adsterra"], iframe[src*="exoclick"]';
+    const AD_SELECTOR = [
+        '#dk-layer',
+        '#ddownload-rect',
+        '#ddownload-banner',
+        'span.hz-wrap',
+        '[id*="-rect"]',
+        '[id*="-banner"]',
+        '[class*="sponsor"]',
+        '.window.container > div[style*="margin-bottom:50px"]',
+        '.window.container > div[style*="margin-bottom: 50px"]',
+        'iframe[src*="werbemanager"]',
+        'iframe[src*="popads"]',
+        'iframe[src*="adsterra"]',
+        'iframe[src*="exoclick"]',
+        'iframe[src*="bla3.php"]',
+        'iframe[src*="muh2.php"]',
+        'iframe[src*="this-is-not-tracking.php"]',
+        'img[src*="oxo.php"]',
+        'img[src*="bla3.php"]',
+        'img[src*="muh2.php"]',
+        'img[src*="something.php"]'
+    ].join(', ');
 
     const instanceAbortController = new AbortController();
     const mutedAudioState = new WeakMap();
@@ -152,6 +182,7 @@
 
             if (document.documentElement) {
                 delete document.documentElement.dataset.fcShieldActive;
+                delete document.documentElement.dataset.fcSkipOffline;
                 delete document.documentElement.dataset.fcMounted;
                 delete document.documentElement.dataset.fcPong;
             }
@@ -187,34 +218,80 @@
             }
         },
 
+        muteAndHideMedia(mediaEl) {
+            if (!mediaEl || isOwnExtensionNode(mediaEl)) return;
+            if (!mutedAudioState.has(mediaEl)) {
+                try {
+                    mutedAudioState.set(mediaEl, { muted: mediaEl.muted, volume: mediaEl.volume });
+                } catch (e) { }
+            }
+            try {
+                mediaEl.muted = true;
+                mediaEl.volume = 0;
+                mediaEl.pause();
+            } catch (e) { }
+            this.hideEl(mediaEl);
+        },
+
         cleanAds() {
             if (!this.active) return;
             this.ensureStyle();
 
-            document.querySelectorAll('audio').forEach((a) => {
-                if (!mutedAudioState.has(a)) {
-                    try {
-                        mutedAudioState.set(a, { muted: a.muted, volume: a.volume });
-                    } catch (e) { }
-                }
-                try {
-                    a.muted = true;
-                    a.volume = 0;
-                    a.pause();
-                } catch (e) { }
-                this.hideEl(a);
-            });
+            document.querySelectorAll('audio, video').forEach((m) => this.muteAndHideMedia(m));
 
             document.querySelectorAll(AD_SELECTOR).forEach((el) => this.hideEl(el));
 
-            // Shadow-DOM ad containers (skip already-hidden & extension nodes)
+            // Structural fake button blocker inside .butt1ns (blocks "High-speed Download" regardless of future name/URL,
+            // while preserving Click'n Load, DLC, and the "block this!" anti-adblock honeypot)
+            document.querySelectorAll('.butt1ns button, .butt1ns a').forEach((btn) => {
+                if (isOwnExtensionNode(btn)) return;
+                if ((btn.getAttribute('title') || '').toLowerCase() === 'block this!') return;
+                const onclickStr = btn.getAttribute('onclick') || '';
+                const isLegitCnlOrDlc =
+                    Boolean(btn.closest('form.cnlform')) ||
+                    btn.classList.contains('cnl') ||
+                    btn.classList.contains('dlcdownload') ||
+                    btn.id === 'cnl_btn' ||
+                    onclickStr.includes('CNLPOP') ||
+                    onclickStr.includes('DownloadDLC');
+                if (!isLegitCnlOrDlc) {
+                    const outerSpan = btn.closest('.butt1ns > span');
+                    this.hideEl(outerSpan || btn);
+                }
+            });
+
+            // Structural Shadow-DOM ad blocker (blocks #dk-layer, span.hz-wrap, #ddownload-banner, and any future renamed ad)
             const allEls = document.querySelectorAll('*');
             for (let i = 0; i < allEls.length; i++) {
                 const el = allEls[i];
-                if (!el.shadowRoot) continue;
-                if (el.getAttribute(SHIELD_HIDDEN_ATTR) === '1' || isOwnExtensionNode(el)) continue;
-                if (el.shadowRoot.querySelector('.rc-link, .rc-ad, a[href*="/Link/"]')) {
+                if (!el.shadowRoot || isOwnExtensionNode(el)) continue;
+
+                el.shadowRoot.querySelectorAll('audio, video').forEach((m) => this.muteAndHideMedia(m));
+
+                const isAdShadow = Boolean(
+                    el.id === 'dk-layer' ||
+                    el.id === 'ddownload-banner' ||
+                    (el.classList && el.classList.contains('hz-wrap')) ||
+                    el.shadowRoot.querySelector(
+                        '.rc-link, .rc-ad, .bn-link, .layer, .backdrop, .card, [role="dialog"], a[href*="/Link/"], a[rel*="sponsored"], a[target="_blank"]'
+                    )
+                );
+
+                if (isAdShadow) {
                     this.hideEl(el);
+                    // Also hide randomized 50px-margin ad wrapper div inside .window.container
+                    const parent = el.parentElement;
+                    if (
+                        parent &&
+                        parent.tagName === 'DIV' &&
+                        parent.parentElement &&
+                        parent.parentElement.classList &&
+                        parent.parentElement.classList.contains('container') &&
+                        !parent.classList.contains('butt1ns') &&
+                        !isOwnExtensionNode(parent)
+                    ) {
+                        this.hideEl(parent);
+                    }
                 }
             }
 
@@ -288,7 +365,9 @@
                 if (root.dataset.fcPong === '1') {
                     delete root.dataset.fcPong;
                 } else {
+                    this.stopWatchdog();
                     this.disable();
+                    restoreFilecryptDom();
                 }
             } catch (e) { }
         },
@@ -325,13 +404,16 @@
 
         disable() {
             this.active = false;
-            this.stopWatchdog();
             this.stopObserver();
             this.removeStyle();
-            restoreFilecryptDom();
+            if (document.documentElement && document.documentElement.dataset.fcMounted === 'true') {
+                this.startWatchdog();
+            } else {
+                this.stopWatchdog();
+            }
             document.querySelectorAll(`[${SHIELD_HIDDEN_ATTR}="1"]`).forEach((el) => {
                 el.removeAttribute(SHIELD_HIDDEN_ATTR);
-                if (el.tagName === 'AUDIO' && mutedAudioState.has(el)) {
+                if ((el.tagName === 'AUDIO' || el.tagName === 'VIDEO') && mutedAudioState.has(el)) {
                     const prev = mutedAudioState.get(el);
                     try {
                         el.muted = prev.muted;
@@ -373,6 +455,31 @@
         };
 
         try {
+            if (origAnchorClick) {
+                HTMLAnchorElement.prototype.click = function () {
+                    const currentShield = window.__FC_PAGE_SHIELD__;
+                    if (!currentShield || !currentShield.active || isOwnExtensionNode(this)) {
+                        return origAnchorClick.apply(this, arguments);
+                    }
+                    const href = (this.getAttribute('href') || this.href || '').toLowerCase();
+                    const target = (this.getAttribute('target') || '').toLowerCase();
+                    const isCaptchaOnly =
+                        !!document.querySelector('form#cform, .protection') &&
+                        !document.querySelector('table tbody tr td.status, table tbody tr td[title]');
+                    if (
+                        !this.isConnected ||
+                        this.getAttribute(SHIELD_HIDDEN_ATTR) === '1' ||
+                        target === '_blank' ||
+                        href.includes('/link/') ||
+                        href.includes('/duck/') ||
+                        isCaptchaOnly
+                    ) {
+                        return;
+                    }
+                    return origAnchorClick.apply(this, arguments);
+                };
+            }
+
             if (origPlay) {
                 HTMLMediaElement.prototype.play = function () {
                     const currentShield = window.__FC_PAGE_SHIELD__;
@@ -431,6 +538,25 @@
                     return Promise.resolve();
                 };
             }
+
+            if (origAudioNodeConnect && typeof window.AudioDestinationNode === 'function') {
+                window.AudioNode.prototype.connect = function (destination, ...rest) {
+                    const currentShield = window.__FC_PAGE_SHIELD__;
+                    if (
+                        currentShield &&
+                        currentShield.active &&
+                        destination instanceof window.AudioDestinationNode
+                    ) {
+                        try {
+                            if (this.context && typeof this.context.suspend === 'function') {
+                                this.context.suspend();
+                            }
+                        } catch (e) { }
+                        return destination;
+                    }
+                    return origAudioNodeConnect.call(this, destination, ...rest);
+                };
+            }
         } catch (e) { }
     }
 
@@ -454,6 +580,7 @@
     }, { signal: instanceAbortController.signal });
 
     document.addEventListener('fc-cleanup-dom', () => {
+        shield.stopWatchdog();
         restoreFilecryptDom();
     }, { signal: instanceAbortController.signal });
 
