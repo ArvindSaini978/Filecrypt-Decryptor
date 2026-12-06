@@ -23,24 +23,37 @@ const JOB_RULE_BASE_ID = 2000;
 
 const POWER_STORAGE_KEY = 'fc_power_state';
 const SESSION_DISABLED_TABS_KEY = 'fc_disabled_tabs';
+const UPDATE_CACHE_KEY = 'fc_ext_update_cache';
+const UPDATE_CACHE_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
 const CONTAINER_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days auto-prune
 const MAX_DISABLED_CONTAINERS = 200;
 
-const FILECRYPT_URL_PATTERNS = [
-  '*://*.filecrypt.cc/*',
-  '*://*.filecrypt.to/*',
-  '*://*.filecrypt.co/*',
-  '*://*.filecrypt.org/*',
-  '*://*.filecrypt.is/*'
-];
+const IS_FIREFOX = typeof navigator !== 'undefined' && /Firefox\//i.test(navigator.userAgent || '');
 
-const FILECRYPT_DOMAINS = [
-  'filecrypt.cc',
-  'filecrypt.to',
-  'filecrypt.co',
-  'filecrypt.org',
-  'filecrypt.is'
-];
+const MANIFEST_DATA = (() => {
+  try {
+    return (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest()) || {};
+  } catch {
+    return {};
+  }
+})();
+
+const LOCAL_EXT_VERSION = String(MANIFEST_DATA.version || '1.1.0').trim();
+
+const FILECRYPT_URL_PATTERNS =
+  Array.isArray(MANIFEST_DATA.host_permissions) && MANIFEST_DATA.host_permissions.length > 0
+    ? MANIFEST_DATA.host_permissions
+    : [
+      '*://*.filecrypt.cc/*',
+      '*://*.filecrypt.to/*',
+      '*://*.filecrypt.co/*',
+      '*://*.filecrypt.org/*',
+      '*://*.filecrypt.is/*'
+    ];
+
+const FILECRYPT_DOMAINS = FILECRYPT_URL_PATTERNS.map((pattern) =>
+  pattern.replace(/^\*:\/\/\*?\./, '').replace(/\/\*$/, '').toLowerCase()
+).filter(Boolean);
 
 const ACTIVE_ICON_PATHS = {
   16: 'icon/icon_16.png',
@@ -73,6 +86,8 @@ let baseRulesPromise = null;
 let powerStateLoadedPromise = null;
 let powerOpChain = Promise.resolve();
 let cachedGrayIcons = null;
+let activeUpdateCheckPromise = null;
+let activeChangelogPromise = null;
 
 // Authoritative in-memory power state
 let powerState = {
@@ -236,7 +251,248 @@ function isEffectiveTabEnabled(tabId, tabUrl) {
   return !isTargetPaused(tabId, tabUrl);
 }
 
-// Generate dynamic grayscale + 72% opacity ImageData via OffscreenCanvas (clean disabled look without bulky OFF badge)
+// ============================================================================
+// CENTRALIZED UPDATE CHECKER & CHANGELOG FETCHER
+// ============================================================================
+function isNewerSemver(localVer, remoteVer) {
+  const parse = (v) =>
+    String(v || '')
+      .replace(/^v/i, '')
+      .split('-')[0]
+      .split('.')
+      .map((n) => parseInt(n, 10) || 0);
+  const [l1 = 0, l2 = 0, l3 = 0] = parse(localVer);
+  const [r1 = 0, r2 = 0, r3 = 0] = parse(remoteVer);
+  if (r1 !== l1) return r1 > l1;
+  if (r2 !== l2) return r2 > l2;
+  return r3 > l3;
+}
+
+function sanitizeBrowserAssetName(name) {
+  if (!name || typeof name !== 'string') return '';
+  return IS_FIREFOX
+    ? (/\.xpi$/i.test(name) ? name : '')
+    : (/\.zip$/i.test(name) && !/firefox/i.test(name) ? name : '');
+}
+
+async function fetchAndCacheReleaseChangelog(remoteVer, forceNetwork = false) {
+  if (!remoteVer) {
+    return {
+      ok: false,
+      version: '',
+      body: '',
+      publishedAt: '',
+      assetName: '',
+      fetchError: 'Missing version'
+    };
+  }
+
+  if (!forceNetwork) {
+    try {
+      const res = await chrome.storage.local.get([UPDATE_CACHE_KEY]);
+      const info = res && res[UPDATE_CACHE_KEY];
+      if (info && info.latestVersion === remoteVer && info.releaseNotes) {
+        return {
+          ok: true,
+          version: remoteVer,
+          body: info.releaseNotes,
+          publishedAt: info.publishedAt || '',
+          assetName: sanitizeBrowserAssetName(info.assetName),
+          fetchError: null
+        };
+      }
+    } catch { }
+  }
+
+  if (activeChangelogPromise) {
+    return activeChangelogPromise;
+  }
+
+  activeChangelogPromise = (async () => {
+    try {
+      const apiUrl = `https://api.github.com/repos/ArvindSaini978/Filecrypt-Decryptor/releases/tags/ext-v${encodeURIComponent(remoteVer)}`;
+      const res = await fetch(apiUrl, {
+        headers: { Accept: 'application/vnd.github.v3+json' },
+        cache: 'no-store'
+      });
+      if (!res.ok) {
+        const reason =
+          res.status === 403
+            ? 'GitHub API rate limit reached (HTTP 403)'
+            : `GitHub API returned HTTP ${res.status}`;
+        return {
+          ok: false,
+          version: remoteVer,
+          body: '',
+          publishedAt: '',
+          assetName: '',
+          fetchError: reason
+        };
+      }
+
+      const data = await res.json();
+      const body = data && typeof data.body === 'string' ? data.body.trim() : '';
+      const publishedAt = data && data.published_at ? String(data.published_at) : '';
+      const assets = data && Array.isArray(data.assets) ? data.assets : [];
+
+      const matchedAsset = IS_FIREFOX
+        ? assets.find((a) => a && typeof a.name === 'string' && /\.xpi$/i.test(a.name))
+        : (
+          assets.find((a) => a && typeof a.name === 'string' && /\.zip$/i.test(a.name) && !/firefox/i.test(a.name)) ||
+          assets.find((a) => a && typeof a.name === 'string' && /\.zip$/i.test(a.name))
+        );
+      const assetName = matchedAsset ? matchedAsset.name : '';
+
+      if (!body) {
+        return {
+          ok: false,
+          version: remoteVer,
+          body: '',
+          publishedAt,
+          assetName,
+          fetchError: 'Release notes body was empty on GitHub.'
+        };
+      }
+
+      try {
+        const prevRes = await chrome.storage.local.get([UPDATE_CACHE_KEY]);
+        const existing = (prevRes && prevRes[UPDATE_CACHE_KEY]) || {};
+        await chrome.storage.local.set({
+          [UPDATE_CACHE_KEY]: {
+            ...existing,
+            checkedAt: existing.checkedAt || Date.now(),
+            latestVersion: remoteVer,
+            releaseNotes: body,
+            publishedAt,
+            assetName
+          }
+        });
+      } catch { }
+
+      return {
+        ok: true,
+        version: remoteVer,
+        body,
+        publishedAt,
+        assetName,
+        fetchError: null
+      };
+    } catch {
+      return {
+        ok: false,
+        version: remoteVer,
+        body: '',
+        publishedAt: '',
+        assetName: '',
+        fetchError: 'Network error while contacting GitHub Releases API.'
+      };
+    } finally {
+      activeChangelogPromise = null;
+    }
+  })();
+
+  return activeChangelogPromise;
+}
+
+async function performUpdateCheck(forceCheck = false) {
+  if (!forceCheck) {
+    try {
+      const res = await chrome.storage.local.get([UPDATE_CACHE_KEY]);
+      const info = res && res[UPDATE_CACHE_KEY];
+      if (
+        info &&
+        info.checkedAt &&
+        Date.now() - info.checkedAt < UPDATE_CACHE_TTL_MS &&
+        info.latestVersion
+      ) {
+        const hasUpdate = isNewerSemver(LOCAL_EXT_VERSION, info.latestVersion);
+        return {
+          ok: true,
+          localVersion: LOCAL_EXT_VERSION,
+          latestVersion: info.latestVersion,
+          hasUpdate,
+          freshlyDetected: false,
+          releaseNotes: info.releaseNotes || '',
+          publishedAt: info.publishedAt || '',
+          assetName: sanitizeBrowserAssetName(info.assetName)
+        };
+      }
+    } catch { }
+  }
+
+  if (activeUpdateCheckPromise) {
+    return activeUpdateCheckPromise;
+  }
+
+  activeUpdateCheckPromise = (async () => {
+    try {
+      const resp = await fetch(
+        'https://raw.githubusercontent.com/ArvindSaini978/Filecrypt-Decryptor/master/browser-extension/manifest.json',
+        { cache: 'no-store' }
+      );
+      if (!resp.ok) {
+        return { ok: false, localVersion: LOCAL_EXT_VERSION, latestVersion: null, hasUpdate: false };
+      }
+      const remoteManifest = await resp.json();
+      const remoteVer =
+        remoteManifest && remoteManifest.version ? String(remoteManifest.version).trim() : '';
+      if (!remoteVer) {
+        return { ok: false, localVersion: LOCAL_EXT_VERSION, latestVersion: null, hasUpdate: false };
+      }
+
+      let prevInfo = null;
+      try {
+        const prevRes = await chrome.storage.local.get([UPDATE_CACHE_KEY]);
+        prevInfo =
+          prevRes && prevRes[UPDATE_CACHE_KEY] && typeof prevRes[UPDATE_CACHE_KEY] === 'object'
+            ? prevRes[UPDATE_CACHE_KEY]
+            : null;
+      } catch { }
+
+      const keepNotes = Boolean(prevInfo && prevInfo.latestVersion === remoteVer);
+      const nextCache = {
+        checkedAt: Date.now(),
+        latestVersion: remoteVer
+      };
+      if (keepNotes) {
+        if (prevInfo.releaseNotes) nextCache.releaseNotes = prevInfo.releaseNotes;
+        if (prevInfo.publishedAt) nextCache.publishedAt = prevInfo.publishedAt;
+        if (prevInfo.assetName) nextCache.assetName = sanitizeBrowserAssetName(prevInfo.assetName);
+      }
+
+      try {
+        await chrome.storage.local.set({ [UPDATE_CACHE_KEY]: nextCache });
+      } catch { }
+
+      const hasUpdate = isNewerSemver(LOCAL_EXT_VERSION, remoteVer);
+      if (hasUpdate && !nextCache.releaseNotes) {
+        // Pre-warm release notes in the background
+        fetchAndCacheReleaseChangelog(remoteVer, false).catch(() => { });
+      }
+
+      return {
+        ok: true,
+        localVersion: LOCAL_EXT_VERSION,
+        latestVersion: remoteVer,
+        hasUpdate,
+        freshlyDetected: hasUpdate && (!prevInfo || prevInfo.latestVersion !== remoteVer),
+        releaseNotes: nextCache.releaseNotes || '',
+        publishedAt: nextCache.publishedAt || '',
+        assetName: nextCache.assetName || ''
+      };
+    } catch {
+      return { ok: false, localVersion: LOCAL_EXT_VERSION, latestVersion: null, hasUpdate: false };
+    } finally {
+      activeUpdateCheckPromise = null;
+    }
+  })();
+
+  return activeUpdateCheckPromise;
+}
+
+// ============================================================================
+// TOOLBAR ICON & BADGE VISUALS
+// ============================================================================
 async function getGrayIconImageData() {
   if (cachedGrayIcons) return cachedGrayIcons;
   try {
@@ -267,9 +523,29 @@ async function getGrayIconImageData() {
   }
 }
 
-async function applyActionVisuals(targetTabId, isEnabled, reasonText) {
+async function checkHasHostPermissions() {
+  try {
+    if (chrome.permissions && chrome.permissions.contains) {
+      return await chrome.permissions.contains({ origins: FILECRYPT_URL_PATTERNS });
+    }
+  } catch { }
+  return true;
+}
+
+async function applyActionVisuals(targetTabId, isEnabled, reasonText, missingPerms = false) {
   const tabTarget = Number.isInteger(targetTabId) && targetTabId >= 0 ? { tabId: targetTabId } : {};
   try {
+    if (isEnabled && missingPerms) {
+      await chrome.action.setBadgeBackgroundColor({ ...tabTarget, color: '#f59e0b' });
+      await chrome.action.setBadgeText({ ...tabTarget, text: '!' });
+      await chrome.action.setIcon({ ...tabTarget, path: ACTIVE_ICON_PATHS });
+      await chrome.action.setTitle({
+        ...tabTarget,
+        title: 'Filecrypt Decryptor — Click to Grant Filecrypt Permission'
+      });
+      return;
+    }
+
     await chrome.action.setBadgeText({ ...tabTarget, text: '' });
     if (isEnabled) {
       await chrome.action.setIcon({ ...tabTarget, path: ACTIVE_ICON_PATHS });
@@ -301,9 +577,14 @@ async function updateActionIconForTab(tabId, tabUrl) {
     return;
   }
 
+  const hasPerms = await checkHasHostPermissions();
+  if (!hasPerms) {
+    await applyActionVisuals(tabId, true, null, true);
+    return;
+  }
+
   const info = parseFilecryptUrlInfo(tabUrl);
   if (!info.isFilecrypt) {
-    // Non-Filecrypt tab while globally ON: show active icon
     await applyActionVisuals(tabId, true);
     return;
   }
@@ -317,11 +598,12 @@ async function updateActionIconForTab(tabId, tabUrl) {
 
 async function syncAllTabActionIcons() {
   await ensurePowerStateLoaded();
-  // Set global default icon for any newly opened / non-Filecrypt tabs
+  const hasPerms = await checkHasHostPermissions();
   await applyActionVisuals(
     null,
     powerState.globalEnabled,
-    'Filecrypt Decryptor — Disabled (All Tabs)'
+    'Filecrypt Decryptor — Disabled (All Tabs)',
+    !hasPerms
   );
 
   try {
@@ -343,6 +625,9 @@ async function syncAllTabActionIcons() {
   } catch { }
 }
 
+// ============================================================================
+// DNR SESSION RULES & TAB RECONCILIATION
+// ============================================================================
 async function ensureBaseAndAdRules(forceRebuild = false) {
   await ensurePowerStateLoaded();
 
@@ -442,6 +727,7 @@ async function injectIntoTab(tabId, tabUrl) {
   }
   if (tabUrl && !isInjectableFilecryptUrl(tabUrl)) return;
   if (!isEffectiveTabEnabled(tabId, tabUrl)) return;
+  if (!(await checkHasHostPermissions())) return;
 
   const runPromise = (async () => {
     try {
@@ -542,6 +828,22 @@ bootBackground(false);
 chrome.runtime.onStartup.addListener(() => bootBackground(false));
 chrome.runtime.onInstalled.addListener(() => bootBackground(true));
 
+if (chrome.permissions && chrome.permissions.onAdded) {
+  chrome.permissions.onAdded.addListener(() => {
+    enqueuePowerOp(async () => {
+      await ensureBaseAndAdRules(true);
+      await reconcileAllFilecryptTabs();
+    });
+  });
+}
+if (chrome.permissions && chrome.permissions.onRemoved) {
+  chrome.permissions.onRemoved.addListener(() => {
+    enqueuePowerOp(async () => {
+      await syncAllTabActionIcons();
+    });
+  });
+}
+
 // Handle storage wipes (Ctrl+Shift+Del) or external power state changes
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== 'local' || !changes || !(POWER_STORAGE_KEY in changes)) return;
@@ -610,6 +912,9 @@ chrome.tabs.onRemoved.addListener((closedTabId) => {
   }
 });
 
+// ============================================================================
+// PARALLEL WEBREQUEST REDIRECT CATCHERS
+// ============================================================================
 function isExternalHostUrl(candidate) {
   if (!candidate) return false;
   try {
@@ -689,49 +994,64 @@ chrome.webRequest.onBeforeRedirect.addListener(
 );
 
 // 2. SECONDARY CATCHER: onHeadersReceived on Filecrypt /Go/* reads raw Location header
-chrome.webRequest.onHeadersReceived.addListener(
-  (details) => {
-    const job = findMatchingJob(details);
-    if (!job) return;
+function onHeadersReceivedHandler(details) {
+  const job = findMatchingJob(details);
+  if (!job) return;
 
-    let locationVal = null;
-    let cfMitigated = null;
+  let locationVal = null;
+  let cfMitigated = null;
 
-    if (details.responseHeaders) {
-      for (const h of details.responseHeaders) {
-        const name = h.name.toLowerCase();
-        if (name === 'location' && h.value) {
-          try {
-            locationVal = new URL(h.value, details.url).href;
-          } catch {
-            locationVal = h.value;
-          }
-        } else if (name === 'cf-mitigated') {
-          cfMitigated = h.value;
+  if (details.responseHeaders) {
+    for (const h of details.responseHeaders) {
+      const name = h.name.toLowerCase();
+      if (name === 'location' && h.value) {
+        try {
+          locationVal = new URL(h.value, details.url).href;
+        } catch {
+          locationVal = h.value;
         }
+      } else if (name === 'cf-mitigated') {
+        cfMitigated = h.value;
       }
     }
+  }
 
-    if (details.url.includes('/Link/') || details.url.includes('/Go/')) {
-      job.logs.push({
-        step: 'WEBREQ_HEADERS',
-        type: details.type,
-        status: details.statusCode,
-        hasLocation: Boolean(locationVal),
-        cfMitigated
-      });
-    }
+  if (details.url.includes('/Link/') || details.url.includes('/Go/')) {
+    job.logs.push({
+      step: 'WEBREQ_HEADERS',
+      type: details.type,
+      status: details.statusCode,
+      hasLocation: Boolean(locationVal),
+      cfMitigated
+    });
+  }
 
-    if (locationVal && isExternalHostUrl(locationVal)) {
-      job.resolve(locationVal, `Captured 302 Location header (${details.type})`);
-    }
-  },
-  { urls: FILECRYPT_URL_PATTERNS },
-  ['responseHeaders', 'extraHeaders']
-);
+  if (locationVal && isExternalHostUrl(locationVal)) {
+    job.resolve(locationVal, `Captured 302 Location header (${details.type})`);
+  }
+}
 
+try {
+  chrome.webRequest.onHeadersReceived.addListener(
+    onHeadersReceivedHandler,
+    { urls: FILECRYPT_URL_PATTERNS },
+    ['responseHeaders', 'extraHeaders']
+  );
+} catch {
+  // Firefox does not support 'extraHeaders' and exposes Location with ['responseHeaders']
+  chrome.webRequest.onHeadersReceived.addListener(
+    onHeadersReceivedHandler,
+    { urls: FILECRYPT_URL_PATTERNS },
+    ['responseHeaders']
+  );
+}
+
+// ============================================================================
+// RUNTIME MESSAGE HANDLERS
+// ============================================================================
 async function buildPopupStateSnapshot(reqTabId) {
   await ensurePowerStateLoaded();
+  const hasHostPermissions = await checkHasHostPermissions();
   let tab = null;
   if (Number.isInteger(reqTabId) && reqTabId >= 0) {
     try {
@@ -753,6 +1073,7 @@ async function buildPopupStateSnapshot(reqTabId) {
 
   return {
     ok: true,
+    hasHostPermissions,
     globalEnabled: powerState.globalEnabled,
     tabId,
     isFilecrypt: info.isFilecrypt,
@@ -768,6 +1089,20 @@ async function buildPopupStateSnapshot(reqTabId) {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const senderTabId = sender && sender.tab && Number.isInteger(sender.tab.id) ? sender.tab.id : -1;
   const senderUrl = (msg && msg.url) || (sender && sender.tab && sender.tab.url) || '';
+
+  if (msg && msg.type === 'CHECK_FOR_UPDATES') {
+    performUpdateCheck(Boolean(msg.forceCheck))
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+
+  if (msg && msg.type === 'GET_RELEASE_CHANGELOG') {
+    fetchAndCacheReleaseChangelog(msg.remoteVer, Boolean(msg.forceNetwork))
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, fetchError: String(err) }));
+    return true;
+  }
 
   if (msg && msg.type === 'CHECK_TAB_POWER') {
     ensurePowerStateLoaded()

@@ -44,7 +44,6 @@
     };
 
     const UPDATE_CACHE_KEY = 'fc_ext_update_cache';
-    const UPDATE_CACHE_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
 
     function normalizeSettings(raw) {
         const merged = { ...DEFAULT_SETTINGS, ...(raw && typeof raw === 'object' ? raw : {}) };
@@ -77,6 +76,7 @@
 
     let settings = normalizeSettings(DEFAULT_SETTINGS);
     let currentSnap = {
+        hasHostPermissions: true,
         globalEnabled: true,
         tabId: -1,
         isFilecrypt: false,
@@ -91,6 +91,7 @@
     let powerBusy = false;
     let localVersion = '1.1.0';
     let baseRepoUrl = 'https://github.com/ArvindSaini978/Filecrypt-Decryptor';
+    let hostPermissionPatterns = [];
 
     // DOM Elements
     const headerLogo = document.getElementById('pop-header-logo');
@@ -113,6 +114,8 @@
     const updateText = document.getElementById('pop-update-text');
     const aboutNavDot = document.getElementById('pop-about-nav-dot');
 
+    const permBlock = document.getElementById('pop-perm-block');
+    const grantPermBtn = document.getElementById('pop-grant-perm-btn');
     const toggleGlobal = document.getElementById('pop-toggle-global');
     const targetRow = document.getElementById('pop-target-row');
     const targetIcon = document.getElementById('pop-target-icon');
@@ -157,10 +160,13 @@
         }
     }
 
-    // Dynamically sync Name, Version, Description, Author & Tag URLs from manifest.json
+    // Dynamically sync Name, Version, Description, Author, Host Permissions & Tag URLs from manifest.json
     try {
         const manifest = chrome.runtime.getManifest();
         if (manifest) {
+            if (Array.isArray(manifest.host_permissions)) {
+                hostPermissionPatterns = manifest.host_permissions;
+            }
             if (manifest.name) {
                 if (appTitle) appTitle.textContent = manifest.name;
                 if (aboutName) aboutName.textContent = manifest.name;
@@ -183,7 +189,6 @@
             }
             if (linkRepo) linkRepo.href = baseRepoUrl;
             if (linkIssues) linkIssues.href = `${baseRepoUrl}/issues`;
-            // Installed version's release tag URL (e.g. .../releases/tag/ext-v1.1.0)
             if (linkReleases) {
                 linkReleases.href = `${baseRepoUrl}/releases/tag/ext-v${localVersion}`;
             }
@@ -193,27 +198,27 @@
         }
     } catch { }
 
-    // =========================================================================
-    // UPDATE CHECKER (SYNCED WITH CONTENT.JS + SHOWS DOT ON ABOUT TAB)
-    // =========================================================================
-    function isNewerSemver(localVer, remoteVer) {
-        const parse = (v) =>
-            String(v || '')
-                .replace(/^v/i, '')
-                .split('-')[0]
-                .split('.')
-                .map((n) => parseInt(n, 10) || 0);
-        const [l1 = 0, l2 = 0, l3 = 0] = parse(localVer);
-        const [r1 = 0, r2 = 0, r3 = 0] = parse(remoteVer);
-        if (r1 !== l1) return r1 > l1;
-        if (r2 !== l2) return r2 > l2;
-        return r3 > l3;
+    function sendBgMessage(payload) {
+        return new Promise((resolve) => {
+            try {
+                chrome.runtime.sendMessage(payload, (res) => {
+                    if (chrome.runtime.lastError) {
+                        resolve({ ok: false });
+                    } else {
+                        resolve(res || { ok: false });
+                    }
+                });
+            } catch {
+                resolve({ ok: false });
+            }
+        });
     }
 
-    function renderUpdateNotification(remoteVer) {
-        const hasUpdate = Boolean(
-            settings.checkForUpdates && remoteVer && isNewerSemver(localVersion, remoteVer)
-        );
+    // =========================================================================
+    // CENTRALIZED UPDATE CHECKER (DELEGATED TO BACKGROUND.JS)
+    // =========================================================================
+    function renderUpdateNotification(remoteVer, hasUpdateFlag) {
+        const hasUpdate = Boolean(settings.checkForUpdates && hasUpdateFlag && remoteVer);
         if (hasUpdate) {
             const targetTagUrl = `${baseRepoUrl}/releases/tag/ext-v${remoteVer}`;
             if (updateBanner) {
@@ -242,51 +247,20 @@
 
     async function checkPopupUpdate(forceCheck = false) {
         if (!settings.checkForUpdates) {
-            renderUpdateNotification(null);
+            renderUpdateNotification(null, false);
             return;
         }
-
-        try {
-            if (!forceCheck) {
-                const res = await chrome.storage.local.get([UPDATE_CACHE_KEY]);
-                const info = res && res[UPDATE_CACHE_KEY];
-                if (info && info.checkedAt && Date.now() - info.checkedAt < UPDATE_CACHE_TTL_MS && info.latestVersion) {
-                    renderUpdateNotification(info.latestVersion);
-                    return;
-                }
-            }
-
-            const resp = await fetch(
-                'https://raw.githubusercontent.com/ArvindSaini978/Filecrypt-Decryptor/master/browser-extension/manifest.json',
-                { cache: 'no-store' }
-            );
-            if (!resp.ok || !settings.checkForUpdates) return;
-            const remoteManifest = await resp.json();
-            if (!settings.checkForUpdates) return;
-            const remoteVer =
-                remoteManifest && remoteManifest.version ? String(remoteManifest.version).trim() : '';
-            if (!remoteVer) return;
-
-            try {
-                const prevRes = await chrome.storage.local.get([UPDATE_CACHE_KEY]);
-                const prevInfo =
-                    prevRes && prevRes[UPDATE_CACHE_KEY] && typeof prevRes[UPDATE_CACHE_KEY] === 'object'
-                        ? prevRes[UPDATE_CACHE_KEY]
-                        : null;
-                const nextCache = {
-                    checkedAt: Date.now(),
-                    latestVersion: remoteVer
-                };
-                if (prevInfo && prevInfo.latestVersion === remoteVer) {
-                    if (prevInfo.releaseNotes) nextCache.releaseNotes = prevInfo.releaseNotes;
-                    if (prevInfo.publishedAt) nextCache.publishedAt = prevInfo.publishedAt;
-                    if (prevInfo.assetName) nextCache.assetName = prevInfo.assetName;
-                }
-                await chrome.storage.local.set({ [UPDATE_CACHE_KEY]: nextCache });
-            } catch { }
-
-            renderUpdateNotification(remoteVer);
-        } catch { }
+        const res = await sendBgMessage({
+            type: 'CHECK_FOR_UPDATES',
+            forceCheck: Boolean(forceCheck)
+        });
+        if (!settings.checkForUpdates) {
+            renderUpdateNotification(null, false);
+            return;
+        }
+        if (res && res.ok) {
+            renderUpdateNotification(res.latestVersion, res.hasUpdate);
+        }
     }
 
     // =========================================================================
@@ -322,27 +296,29 @@
     }
 
     // =========================================================================
-    // POWER STATE UI & MESSAGING
+    // POWER STATE UI & HOST PERMISSIONS
     // =========================================================================
-    function sendBgMessage(payload) {
-        return new Promise((resolve) => {
+    if (grantPermBtn) {
+        grantPermBtn.addEventListener('click', async () => {
             try {
-                chrome.runtime.sendMessage(payload, (res) => {
-                    if (chrome.runtime.lastError) {
-                        resolve({ ok: false });
-                    } else {
-                        resolve(res || { ok: false });
+                if (chrome.permissions && chrome.permissions.request && hostPermissionPatterns.length > 0) {
+                    const granted = await chrome.permissions.request({ origins: hostPermissionPatterns });
+                    if (granted) {
+                        await refreshPopupPowerState();
                     }
-                });
-            } catch {
-                resolve({ ok: false });
-            }
+                }
+            } catch { }
         });
     }
 
     function renderPowerState(snap) {
         if (!snap || typeof snap !== 'object') return;
         currentSnap = { ...currentSnap, ...snap };
+
+        const missingPerms = currentSnap.hasHostPermissions === false;
+        if (permBlock) {
+            permBlock.classList.toggle('visible', missingPerms);
+        }
 
         toggleGlobal.classList.toggle('on', Boolean(currentSnap.globalEnabled));
 
@@ -361,6 +337,19 @@
                 containerBadge.style.display = 'none';
             }
             targetSub.textContent = 'Disabled globally (enable Master Switch above)';
+            toggleTarget.classList.remove('on');
+            return;
+        }
+
+        if (missingPerms) {
+            setHeaderStatusState('paused');
+            statusText.textContent = 'Filecrypt site permission required';
+
+            targetRow.classList.add('disabled-row');
+            setTargetIcon('shield');
+            targetTitle.textContent = 'Permission Needed';
+            containerBadge.style.display = 'none';
+            targetSub.textContent = 'Click "Grant Filecrypt Access" above to activate';
             toggleTarget.classList.remove('on');
             return;
         }
@@ -504,7 +493,7 @@
         setDebug.classList.toggle('on', Boolean(settings.debugMode));
 
         if (!settings.checkForUpdates) {
-            renderUpdateNotification(null);
+            renderUpdateNotification(null, false);
         }
 
         // Update Home Active Profile summary
@@ -690,7 +679,7 @@
         }
     }
 
-    // Live two-way sync if settings or power state change externally (or Ctrl+Shift+Del storage wipe)
+    // Live two-way sync if settings, update cache, or power state change externally
     chrome.storage.onChanged.addListener(async (changes, areaName) => {
         if (!changes) return;
         if (areaName === 'local') {
@@ -700,6 +689,8 @@
                 if (settings.checkForUpdates) {
                     checkPopupUpdate(false);
                 }
+            } else if (UPDATE_CACHE_KEY in changes && settings.checkForUpdates) {
+                checkPopupUpdate(false);
             }
             if ('fc_power_state' in changes) {
                 await refreshPopupPowerState();
@@ -708,6 +699,13 @@
             await refreshPopupPowerState();
         }
     });
+
+    if (chrome.permissions && chrome.permissions.onAdded) {
+        chrome.permissions.onAdded.addListener(() => refreshPopupPowerState());
+    }
+    if (chrome.permissions && chrome.permissions.onRemoved) {
+        chrome.permissions.onRemoved.addListener(() => refreshPopupPowerState());
+    }
 
     // Live sync if the underlying active tab finishes loading or navigates while popup is open
     if (chrome.tabs && chrome.tabs.onUpdated) {

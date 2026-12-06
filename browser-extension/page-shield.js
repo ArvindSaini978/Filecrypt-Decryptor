@@ -27,48 +27,141 @@
         return;
     }
 
-    // Singleton guard: if already installed in MAIN world (e.g., OFF -> ON), just re-enable
+    const IS_FIREFOX = typeof navigator !== 'undefined' && /Firefox\//i.test(navigator.userAgent || '');
+
+    // If a previous instance exists (e.g., OFF -> ON or live extension reload),
+    // cleanly tear down its observers/timers/listeners before upgrading in place.
     if (window.__FC_PAGE_SHIELD__) {
-        window.__FC_PAGE_SHIELD__.enable();
-        return;
+        try {
+            if (typeof window.__FC_PAGE_SHIELD__.destroyInstance === 'function') {
+                window.__FC_PAGE_SHIELD__.destroyInstance();
+            } else if (typeof window.__FC_PAGE_SHIELD__.enable === 'function') {
+                window.__FC_PAGE_SHIELD__.enable();
+                return;
+            }
+        } catch (e) { }
     }
 
-    const origOpen = window.open;
-    const origPlay =
-        typeof HTMLMediaElement !== 'undefined' && HTMLMediaElement.prototype
-            ? HTMLMediaElement.prototype.play
-            : null;
-    const OrigAudio = typeof window.Audio === 'function' ? window.Audio : null;
-    const origAudioCtxResume =
-        typeof window.AudioContext === 'function' && window.AudioContext.prototype
-            ? window.AudioContext.prototype.resume
-            : null;
-    const origWebkitAudioCtxResume =
-        typeof window.webkitAudioContext === 'function' && window.webkitAudioContext.prototype
-            ? window.webkitAudioContext.prototype.resume
-            : null;
+    // Preserve true native browser APIs once so hot re-injections never double-wrap them
+    if (!window.__FC_NATIVE_APIS__) {
+        const nativeApis = {
+            open: window.open,
+            play:
+                typeof HTMLMediaElement !== 'undefined' && HTMLMediaElement.prototype
+                    ? HTMLMediaElement.prototype.play
+                    : null,
+            Audio: typeof window.Audio === 'function' ? window.Audio : null,
+            audioCtxResume:
+                typeof window.AudioContext === 'function' && window.AudioContext.prototype
+                    ? window.AudioContext.prototype.resume
+                    : null,
+            webkitAudioCtxResume:
+                typeof window.webkitAudioContext === 'function' && window.webkitAudioContext.prototype
+                    ? window.webkitAudioContext.prototype.resume
+                    : null
+        };
+        try {
+            Object.defineProperty(window, '__FC_NATIVE_APIS__', {
+                value: nativeApis,
+                writable: false,
+                enumerable: false,
+                configurable: false
+            });
+        } catch (e) {
+            window.__FC_NATIVE_APIS__ = nativeApis;
+        }
+    }
+
+    const {
+        open: origOpen,
+        play: origPlay,
+        Audio: OrigAudio,
+        audioCtxResume: origAudioCtxResume,
+        webkitAudioCtxResume: origWebkitAudioCtxResume
+    } = window.__FC_NATIVE_APIS__;
 
     const SHIELD_STYLE_ID = 'fc-shield-style';
     const SHIELD_HIDDEN_ATTR = 'data-fc-shield-hidden';
     const AD_SELECTOR =
         '#ddownload-rect, [id*="-rect"], [class*="sponsor"], iframe[src*="werbemanager"], iframe[src*="popads"], iframe[src*="adsterra"], iframe[src*="exoclick"]';
 
+    const instanceAbortController = new AbortController();
     const mutedAudioState = new WeakMap();
 
     function isOwnExtensionNode(node) {
         if (!node || node.nodeType !== 1) return false;
         const id = node.id || '';
         if (id.startsWith('fc-')) return true;
-        if (node.classList && (node.classList.contains('fc-injected') || node.classList.contains('fc-resolver-iframe'))) {
+        if (
+            node.classList &&
+            (node.classList.contains('fc-injected') || node.classList.contains('fc-resolver-iframe'))
+        ) {
             return true;
         }
         return false;
+    }
+
+    // Unified single source of truth for restoring Filecrypt's original DOM
+    // (Used by normal teardown, live reload cleanup, and Firefox uninstall/disable watchdog)
+    function restoreFilecryptDom() {
+        try {
+            document.querySelectorAll('iframe.fc-resolver-iframe').forEach((ifr) => {
+                try {
+                    ifr.src = 'about:blank';
+                    ifr.remove();
+                } catch (e) { }
+            });
+
+            [
+                'fc-captcha-overlay',
+                'fc-update-modal-overlay',
+                'fc-float-toast',
+                'fc-settings-popover',
+                'fc-native-toolbar',
+                'fc-decryptor-styles'
+            ].forEach((id) => {
+                const el = document.getElementById(id);
+                if (el) el.remove();
+            });
+
+            document.querySelectorAll('.fc-injected').forEach((el) => el.remove());
+
+            document.querySelectorAll('td[data-fc-orig-class], td.fc-action-cell').forEach((cell) => {
+                const origClass = cell.getAttribute('data-fc-orig-class');
+                cell.classList.remove('fc-action-cell');
+                cell.removeAttribute('data-fc-orig-class');
+                if (origClass === '__none__') {
+                    if (!cell.className.trim()) cell.removeAttribute('class');
+                } else if (origClass !== null) {
+                    cell.setAttribute('class', origClass);
+                }
+            });
+
+            document.querySelectorAll('.fc-orig-hidden').forEach((el) => {
+                el.classList.remove('fc-orig-hidden');
+            });
+
+            document.querySelectorAll('tr.fc-episode-start, tr.fc-row-offline, tr.fc-row-pinned, tr.fc-hidden-row').forEach((row) => {
+                row.classList.remove('fc-episode-start', 'fc-row-offline', 'fc-row-pinned', 'fc-hidden-row');
+            });
+
+            document.querySelectorAll('table[data-fc-initialized]').forEach((tbl) => {
+                delete tbl.dataset.fcInitialized;
+            });
+
+            if (document.documentElement) {
+                delete document.documentElement.dataset.fcShieldActive;
+                delete document.documentElement.dataset.fcMounted;
+                delete document.documentElement.dataset.fcPong;
+            }
+        } catch (e) { }
     }
 
     const shield = {
         active: true,
         observer: null,
         cleanRafId: null,
+        watchdogTimerId: null,
 
         ensureStyle() {
             if (!this.active) return;
@@ -182,9 +275,47 @@
             }
         },
 
+        // Firefox-only synchronous DOM ping-pong check:
+        // Detects immediately if Firefox nuked the content.js sandbox on extension uninstall/disable.
+        checkContentScriptAlive() {
+            if (!IS_FIREFOX) return;
+            try {
+                const root = document.documentElement;
+                if (!root || root.dataset.fcMounted !== 'true') return;
+                root.dataset.fcPong = '0';
+                document.dispatchEvent(new CustomEvent('fc-watchdog-ping'));
+                if (root.dataset.fcPong === '1') {
+                    delete root.dataset.fcPong;
+                } else {
+                    this.disable();
+                }
+            } catch (e) { }
+        },
+
+        startWatchdog() {
+            if (!IS_FIREFOX || this.watchdogTimerId !== null) return;
+            this.watchdogTimerId = window.setInterval(() => {
+                this.checkContentScriptAlive();
+            }, 400);
+        },
+
+        stopWatchdog() {
+            if (this.watchdogTimerId !== null) {
+                window.clearInterval(this.watchdogTimerId);
+                this.watchdogTimerId = null;
+            }
+        },
+
+        restoreDom() {
+            restoreFilecryptDom();
+        },
+
         enable() {
             this.active = true;
             this.ensureStyle();
+            if (document.documentElement && document.documentElement.dataset.fcMounted === 'true') {
+                this.startWatchdog();
+            }
             if (document.readyState !== 'loading') {
                 this.cleanAds();
                 this.startObserver();
@@ -193,8 +324,10 @@
 
         disable() {
             this.active = false;
+            this.stopWatchdog();
             this.stopObserver();
             this.removeStyle();
+            restoreFilecryptDom();
             document.querySelectorAll(`[${SHIELD_HIDDEN_ATTR}="1"]`).forEach((el) => {
                 el.removeAttribute(SHIELD_HIDDEN_ATTR);
                 if (el.tagName === 'AUDIO' && mutedAudioState.has(el)) {
@@ -206,83 +339,134 @@
                     mutedAudioState.delete(el);
                 }
             });
+        },
+
+        destroyInstance() {
+            this.stopWatchdog();
+            this.stopObserver();
+            instanceAbortController.abort();
         }
     };
 
     window.__FC_PAGE_SHIELD__ = shield;
 
-    // Pass-through wrappers: block popups & audio ONLY while shield.active === true
-    window.open = function (url, target, features) {
-        if (!shield.active || window.__FC_ALLOW_POPUPS__) {
-            return origOpen.apply(window, arguments);
+    // Pass-through wrappers: always check current window.__FC_PAGE_SHIELD__.active
+    if (!window.__FC_APIS_WRAPPED__) {
+        try {
+            Object.defineProperty(window, '__FC_APIS_WRAPPED__', {
+                value: true,
+                writable: false,
+                enumerable: false,
+                configurable: false
+            });
+        } catch (e) {
+            window.__FC_APIS_WRAPPED__ = true;
         }
-        return null;
-    };
 
-    try {
-        if (origPlay) {
-            HTMLMediaElement.prototype.play = function () {
-                if (!shield.active) {
-                    return origPlay.apply(this, arguments);
-                }
-                if (!mutedAudioState.has(this)) {
+        window.open = function (url, target, features) {
+            const currentShield = window.__FC_PAGE_SHIELD__;
+            if (!currentShield || !currentShield.active || window.__FC_ALLOW_POPUPS__) {
+                return origOpen.apply(window, arguments);
+            }
+            return null;
+        };
+
+        try {
+            if (origPlay) {
+                HTMLMediaElement.prototype.play = function () {
+                    const currentShield = window.__FC_PAGE_SHIELD__;
+                    if (!currentShield || !currentShield.active) {
+                        return origPlay.apply(this, arguments);
+                    }
+                    if (!mutedAudioState.has(this)) {
+                        try {
+                            mutedAudioState.set(this, { muted: this.muted, volume: this.volume });
+                        } catch (e) { }
+                    }
                     try {
-                        mutedAudioState.set(this, { muted: this.muted, volume: this.volume });
+                        this.muted = true;
+                        this.volume = 0;
+                        this.pause();
                     } catch (e) { }
-                }
-                try {
-                    this.muted = true;
-                    this.volume = 0;
-                    this.pause();
-                } catch (e) { }
-                return Promise.resolve();
-            };
-        }
+                    return Promise.resolve();
+                };
+            }
 
-        if (OrigAudio) {
-            const WrappedAudio = function (...args) {
-                const a = new OrigAudio(...args);
-                if (shield.active) {
-                    try {
-                        mutedAudioState.set(a, { muted: a.muted, volume: a.volume });
-                        a.muted = true;
-                        a.volume = 0;
-                    } catch (e) { }
-                }
-                return a;
-            };
-            WrappedAudio.prototype = OrigAudio.prototype;
-            window.Audio = WrappedAudio;
-        }
+            if (OrigAudio) {
+                const WrappedAudio = function (...args) {
+                    const a = new OrigAudio(...args);
+                    const currentShield = window.__FC_PAGE_SHIELD__;
+                    if (currentShield && currentShield.active) {
+                        try {
+                            mutedAudioState.set(a, { muted: a.muted, volume: a.volume });
+                            a.muted = true;
+                            a.volume = 0;
+                        } catch (e) { }
+                    }
+                    return a;
+                };
+                WrappedAudio.prototype = OrigAudio.prototype;
+                window.Audio = WrappedAudio;
+            }
 
-        if (origAudioCtxResume) {
-            window.AudioContext.prototype.resume = function () {
-                if (!shield.active) {
-                    return origAudioCtxResume.apply(this, arguments);
-                }
-                try { this.suspend(); } catch (e) { }
-                return Promise.resolve();
-            };
-        }
+            if (origAudioCtxResume) {
+                window.AudioContext.prototype.resume = function () {
+                    const currentShield = window.__FC_PAGE_SHIELD__;
+                    if (!currentShield || !currentShield.active) {
+                        return origAudioCtxResume.apply(this, arguments);
+                    }
+                    try { this.suspend(); } catch (e) { }
+                    return Promise.resolve();
+                };
+            }
 
-        if (origWebkitAudioCtxResume) {
-            window.webkitAudioContext.prototype.resume = function () {
-                if (!shield.active) {
-                    return origWebkitAudioCtxResume.apply(this, arguments);
-                }
-                try { this.suspend(); } catch (e) { }
-                return Promise.resolve();
-            };
-        }
-    } catch (e) { }
+            if (origWebkitAudioCtxResume) {
+                window.webkitAudioContext.prototype.resume = function () {
+                    const currentShield = window.__FC_PAGE_SHIELD__;
+                    if (!currentShield || !currentShield.active) {
+                        return origWebkitAudioCtxResume.apply(this, arguments);
+                    }
+                    try { this.suspend(); } catch (e) { }
+                    return Promise.resolve();
+                };
+            }
+        } catch (e) { }
+    }
 
+    // Listen for shield toggle & explicit DOM cleanup requests from content.js
     document.addEventListener('fc-shield-toggle', (e) => {
-        if (e && e.detail && e.detail.active === false) {
+        let shouldEnable = Boolean(
+            document.documentElement && document.documentElement.dataset.fcShieldActive === 'true'
+        );
+        try {
+            if (e && typeof e.detail === 'boolean') {
+                shouldEnable = e.detail;
+            } else if (e && e.detail && typeof e.detail.active === 'boolean') {
+                shouldEnable = e.detail.active;
+            }
+        } catch (err) { }
+        if (!shouldEnable) {
             shield.disable();
         } else {
             shield.enable();
         }
-    });
+    }, { signal: instanceAbortController.signal });
+
+    document.addEventListener('fc-cleanup-dom', () => {
+        restoreFilecryptDom();
+    }, { signal: instanceAbortController.signal });
+
+    if (IS_FIREFOX) {
+        window.addEventListener('focus', () => shield.checkContentScriptAlive(), {
+            signal: instanceAbortController.signal
+        });
+        window.addEventListener('pageshow', () => shield.checkContentScriptAlive(), {
+            signal: instanceAbortController.signal
+        });
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden) shield.checkContentScriptAlive();
+        }, { signal: instanceAbortController.signal });
+    }
 
     const onReady = (isInitialLoad) => {
         if (!shield.active) return;
@@ -290,7 +474,7 @@
         shield.startObserver();
 
         // Only sweep native Filecrypt ad timers ONCE during initial document load.
-        // Never sweep during dynamic OFF -> ON re-injection (Blink shares timer IDs per LocalDOMWindow).
+        // Never sweep during dynamic OFF -> ON re-injection (Blink/Gecko share timer IDs per window).
         if (isInitialLoad && !window.__FC_TIMERS_SWEPT__ && !document.getElementById('fc-decryptor-styles')) {
             const hasRealTable = !!document.querySelector('table tbody tr td.status, table tbody tr td[title]');
             if (hasRealTable) {
@@ -298,6 +482,7 @@
                 try {
                     const highestId = window.setTimeout(() => { }, 0);
                     for (let i = 0; i <= highestId; i++) {
+                        if (i === shield.watchdogTimerId) continue;
                         window.clearTimeout(i);
                         window.clearInterval(i);
                     }
@@ -307,7 +492,10 @@
     };
 
     if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', () => onReady(true), { once: true });
+        document.addEventListener('DOMContentLoaded', () => onReady(true), {
+            once: true,
+            signal: instanceAbortController.signal
+        });
     } else {
         onReady(false);
     }

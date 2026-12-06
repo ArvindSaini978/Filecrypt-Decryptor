@@ -29,9 +29,12 @@
     }
 
     const INSTANCE_ID = `fc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const IS_FIREFOX = typeof navigator !== 'undefined' && /Firefox\//i.test(navigator.userAgent || '');
 
-    // Synchronously tear down any previous instance before touching the DOM (eliminates reload races)
-    document.dispatchEvent(new CustomEvent('fc-force-teardown', { detail: { newInstanceId: INSTANCE_ID } }));
+    // 1) Synchronously tear down any live previous instance (Chromium)
+    document.dispatchEvent(new CustomEvent('fc-force-teardown', { detail: INSTANCE_ID }));
+    // 2) Delegate any orphaned DOM cleanup (e.g., after Firefox kills old sandbox on reload) to page-shield.js
+    document.dispatchEvent(new CustomEvent('fc-cleanup-dom'));
 
     let isTornDown = false;
     const abortController = new AbortController();
@@ -50,7 +53,7 @@
                     delete document.documentElement.dataset.fcShieldActive;
                 }
             }
-            document.dispatchEvent(new CustomEvent('fc-shield-toggle', { detail: { active: Boolean(active) } }));
+            document.dispatchEvent(new CustomEvent('fc-shield-toggle', { detail: Boolean(active) }));
         } catch (e) { }
     }
 
@@ -105,6 +108,34 @@
         } catch (e) {
             return false;
         }
+    }
+
+    function sendBgMessage(payload) {
+        return new Promise((resolve) => {
+            if (isTornDown || !isExtensionContextValid()) {
+                resolve({ ok: false, error: 'Extension context invalidated' });
+                return;
+            }
+            try {
+                chrome.runtime.sendMessage(payload, (res) => {
+                    try {
+                        if (isTornDown || !isExtensionContextValid()) {
+                            resolve({ ok: false, error: 'Extension context invalidated' });
+                            return;
+                        }
+                        if (chrome.runtime.lastError) {
+                            resolve({ ok: false, error: chrome.runtime.lastError.message });
+                        } else {
+                            resolve(res || { ok: false });
+                        }
+                    } catch (cbErr) {
+                        resolve({ ok: false, error: cbErr.message });
+                    }
+                });
+            } catch (err) {
+                resolve({ ok: false, error: err.message });
+            }
+        });
     }
 
     function loadSettings() {
@@ -234,42 +265,15 @@
             try { fn(); } catch (e) { }
         }
 
-        document.querySelectorAll('iframe.fc-resolver-iframe').forEach((ifr) => {
-            try {
-                ifr.src = 'about:blank';
-                ifr.remove();
-            } catch (e) { }
-        });
-
-        const overlay = document.getElementById('fc-captcha-overlay');
-        if (overlay) overlay.remove();
-
-        const updateModal = document.getElementById('fc-update-modal-overlay');
-        if (updateModal) updateModal.remove();
-
-        const toast = document.getElementById('fc-float-toast');
-        if (toast) toast.remove();
-
-        const settingsPopoverEl = document.getElementById('fc-settings-popover');
-        if (settingsPopoverEl) settingsPopoverEl.remove();
-
-        const toolbarEl = document.getElementById('fc-native-toolbar');
-        if (toolbarEl) toolbarEl.remove();
-
-        document.querySelectorAll('.fc-orig-hidden').forEach((el) => {
-            el.classList.remove('fc-orig-hidden');
-        });
-        document.querySelectorAll('.fc-hidden-row').forEach((el) => {
-            el.classList.remove('fc-hidden-row');
-        });
-
         if (styleEl && styleEl.parentNode) {
             styleEl.remove();
         }
-        const staleStyle = document.getElementById('fc-decryptor-styles');
-        if (staleStyle) staleStyle.remove();
 
+        // Delegate full DOM restoration & shield disable to page-shield.js (single source of truth)
         setShieldActive(false);
+        try {
+            document.dispatchEvent(new CustomEvent('fc-cleanup-dom'));
+        } catch (e) { }
     }
 
     function checkContextAlive() {
@@ -278,8 +282,28 @@
         }
     }
 
+    // Synchronous pong responder for page-shield.js MAIN-world watchdog (detects Firefox uninstall/disable)
+    document.addEventListener('fc-watchdog-ping', () => {
+        if (!isTornDown && isExtensionContextValid()) {
+            if (document.documentElement) {
+                document.documentElement.dataset.fcPong = '1';
+            }
+        } else if (!isTornDown) {
+            teardownDecryptor();
+        }
+    }, { signal: abortController.signal });
+
     document.addEventListener('fc-force-teardown', (e) => {
-        if (!isTornDown && e && e.detail && e.detail.newInstanceId !== INSTANCE_ID) {
+        if (isTornDown || !e) return;
+        let incomingId = null;
+        try {
+            if (typeof e.detail === 'string') {
+                incomingId = e.detail;
+            } else if (e.detail && typeof e.detail.newInstanceId === 'string') {
+                incomingId = e.detail.newInstanceId;
+            }
+        } catch (err) { }
+        if (incomingId && incomingId !== INSTANCE_ID) {
             teardownDecryptor();
         }
     }, { signal: abortController.signal });
@@ -290,7 +314,10 @@
         if (!document.hidden) checkContextAlive();
     }, { signal: abortController.signal });
 
-    heartbeatTimerId = setInterval(checkContextAlive, 350);
+    // Only run content.js interval on Chromium (Firefox uses the MAIN-world watchdog in page-shield.js)
+    if (!IS_FIREFOX) {
+        heartbeatTimerId = setInterval(checkContextAlive, 350);
+    }
 
     if (isExtensionContextValid()) {
         try {
@@ -1681,7 +1708,6 @@
         const MAX_RETRIES = 3;
         const MAX_AUTO_RETRY_PASSES = 2;
         const RESOLVED_CACHE_KEY = `fc_resolved_cache:${window.location.pathname}${window.location.search}`;
-        const modifiedActionCells = [];
 
         function loadResolvedCache() {
             try {
@@ -1922,10 +1948,12 @@
                 };
             }
 
-            // Non-destructively hide native Download button/link so native DOM & JS listeners survive teardown
+            // Non-destructively hide native Download button/link & tag original class once on the DOM element
             const cell = linkElem.closest('td');
             const origClass = cell.getAttribute('class');
-            modifiedActionCells.push({ cell, origClass });
+            if (!cell.hasAttribute('data-fc-orig-class')) {
+                cell.setAttribute('data-fc-orig-class', origClass === null ? '__none__' : origClass);
+            }
             Array.from(cell.children).forEach(ch => {
                 if (!ch.classList.contains('fc-injected')) {
                     ch.classList.add('fc-orig-hidden');
@@ -2478,17 +2506,9 @@
             }
         });
 
-        function isNewerSemver(localVer, remoteVer) {
-            const parse = (v) => String(v || '').replace(/^v/i, '').split('-')[0].split('.').map(n => parseInt(n, 10) || 0);
-            const [l1 = 0, l2 = 0, l3 = 0] = parse(localVer);
-            const [r1 = 0, r2 = 0, r3 = 0] = parse(remoteVer);
-            if (r1 !== l1) return r1 > l1;
-            if (r2 !== l2) return r2 > l2;
-            return r3 > l3;
-        }
-
-        const UPDATE_CACHE_KEY = 'fc_ext_update_cache';
-        const UPDATE_CACHE_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
+        // --------------------------------------------------------------------
+        // CENTRALIZED UPDATE CHECKER & CHANGELOG MODAL (DELEGATED TO BG)
+        // --------------------------------------------------------------------
         let latestDetectedVer = null;
         let cachedReleaseMeta = null; // { version, body, publishedAt, assetName, fetchError }
         let updateModalReqSeq = 0;
@@ -2503,7 +2523,6 @@
         }
 
         function formatInlineMarkdown(rawLine) {
-            // Unescape markdown backslash escapes (e.g. \*\* or \&) if present
             const cleaned = String(rawLine || '').replace(/\\([*`_~&[\]()#-])/g, '$1');
             const tokens = [];
             let tokenized = cleaned.replace(/`([^`]+)`/g, (_, codeText) => {
@@ -2531,13 +2550,11 @@
             if (!rawBody || typeof rawBody !== 'string') return '';
             const normalized = rawBody.replace(/\r\n/g, '\n');
 
-            // Priority 1: Forgiving hidden HTML comment markers (any spaces/casing/separator)
             const markerMatch = normalized.match(/<!--\s*changelog[\s_-]*start\s*-->([\s\S]*?)<!--\s*changelog[\s_-]*end\s*-->/i);
             if (markerMatch && markerMatch[1] && markerMatch[1].trim()) {
                 return markerMatch[1].trim();
             }
 
-            // Priority 2: Fallback extraction from ### 🆕 (What's New / Key Highlights) until --- or ### 📦 Downloads
             const lines = normalized.split('\n');
             const extracted = [];
             let started = false;
@@ -2621,7 +2638,7 @@
         }
 
         async function fetchReleaseChangelog(remoteVer, forceNetwork = false) {
-            if (!remoteVer) return { version: '', body: '', publishedAt: '', fetchError: 'Missing version' };
+            if (!remoteVer) return { version: '', body: '', publishedAt: '', assetName: '', fetchError: 'Missing version' };
 
             if (
                 !forceNetwork &&
@@ -2632,100 +2649,30 @@
                 return cachedReleaseMeta;
             }
 
-            if (!forceNetwork && isExtensionContextValid() && chrome.storage && chrome.storage.local) {
-                const cached = await new Promise((resolve) => {
-                    try {
-                        chrome.storage.local.get([UPDATE_CACHE_KEY], (res) => {
-                            try {
-                                resolve(chrome.runtime && chrome.runtime.lastError ? null : res);
-                            } catch {
-                                resolve(null);
-                            }
-                        });
-                    } catch {
-                        resolve(null);
-                    }
-                });
-                const info = cached && cached[UPDATE_CACHE_KEY];
-                if (info && info.latestVersion === remoteVer && info.releaseNotes) {
-                    cachedReleaseMeta = {
-                        version: remoteVer,
-                        body: info.releaseNotes,
-                        publishedAt: info.publishedAt || '',
-                        assetName: info.assetName || '',
-                        fetchError: null
-                    };
-                    return cachedReleaseMeta;
-                }
-            }
+            const res = await sendBgMessage({
+                type: 'GET_RELEASE_CHANGELOG',
+                remoteVer,
+                forceNetwork: Boolean(forceNetwork)
+            });
 
-            try {
-                const apiUrl = `https://api.github.com/repos/ArvindSaini978/Filecrypt-Decryptor/releases/tags/ext-v${encodeURIComponent(remoteVer)}`;
-                const res = await fetch(apiUrl, {
-                    headers: { Accept: 'application/vnd.github.v3+json' },
-                    cache: 'no-store'
-                });
-                if (!res.ok) {
-                    const reason = res.status === 403
-                        ? 'GitHub API rate limit reached (HTTP 403)'
-                        : `GitHub API returned HTTP ${res.status}`;
-                    return { version: remoteVer, body: '', publishedAt: '', assetName: '', fetchError: reason };
-                }
-                const data = await res.json();
-                const body = data && typeof data.body === 'string' ? data.body.trim() : '';
-                const publishedAt = data && data.published_at ? String(data.published_at) : '';
-                const assets = data && Array.isArray(data.assets) ? data.assets : [];
-                const zipAsset = assets.find((a) => a && typeof a.name === 'string' && /\.zip$/i.test(a.name));
-                const assetName = zipAsset ? zipAsset.name : '';
-
-                if (!body) {
-                    return {
-                        version: remoteVer,
-                        body: '',
-                        publishedAt,
-                        assetName,
-                        fetchError: 'Release notes body was empty on GitHub.'
-                    };
-                }
-
+            if (res && res.ok && res.body) {
                 cachedReleaseMeta = {
                     version: remoteVer,
-                    body,
-                    publishedAt,
-                    assetName,
+                    body: res.body,
+                    publishedAt: res.publishedAt || '',
+                    assetName: res.assetName || '',
                     fetchError: null
                 };
-
-                if (isExtensionContextValid() && chrome.storage && chrome.storage.local) {
-                    try {
-                        chrome.storage.local.get([UPDATE_CACHE_KEY], (prev) => {
-                            const existing = (prev && prev[UPDATE_CACHE_KEY]) || {};
-                            chrome.storage.local.set({
-                                [UPDATE_CACHE_KEY]: {
-                                    ...existing,
-                                    checkedAt: existing.checkedAt || Date.now(),
-                                    latestVersion: remoteVer,
-                                    releaseNotes: body,
-                                    publishedAt,
-                                    assetName
-                                }
-                            }, () => {
-                                try { void (chrome.runtime && chrome.runtime.lastError); } catch (e) { }
-                            });
-                        });
-                    } catch (e) { }
-                }
-
                 return cachedReleaseMeta;
-            } catch (err) {
-                return {
-                    version: remoteVer,
-                    body: '',
-                    publishedAt: '',
-                    assetName: '',
-                    fetchError: 'Network error while contacting GitHub Releases API.'
-                };
             }
+
+            return {
+                version: remoteVer,
+                body: '',
+                publishedAt: (res && res.publishedAt) || '',
+                assetName: (res && res.assetName) || '',
+                fetchError: (res && res.fetchError) || 'Could not load release notes from GitHub.'
+            };
         }
 
         function ensureUpdateModalElement() {
@@ -2757,7 +2704,9 @@
 
                     <div class="fc-update-modal-footer">
                         <div class="fc-update-tip-box">
-                            💡 <strong>How to update:</strong> Download <span id="fc-update-zip-slot"><strong>the release ZIP</strong></span> from GitHub Assets, extract &amp; replace your extension folder, then click <strong>↻ Reload</strong> on your browser's Extensions page.
+                            ${IS_FIREFOX
+                    ? '💡 <strong>How to update on Firefox:</strong> Download <span id="fc-update-zip-slot"><strong>the release XPI</strong></span> from GitHub Assets, then open or drag the <strong>.xpi</strong> file into Firefox to install the update.'
+                    : '💡 <strong>How to update:</strong> Download <span id="fc-update-zip-slot"><strong>the release ZIP</strong></span> from GitHub Assets, extract &amp; replace your extension folder, then click <strong>↻ Reload</strong> on your browser\'s Extensions page.'}
                         </div>
                         <div class="fc-update-actions">
                             <button id="fc-update-later-btn" type="button" class="fc-btn-base fc-update-later-btn">Maybe Later</button>
@@ -2798,10 +2747,15 @@
 
             const renderZipSlot = (name) => {
                 if (!zipSlotEl) return;
-                if (name) {
-                    zipSlotEl.innerHTML = `<code class="fc-update-code">${escapeHtmlSafe(name)}</code>`;
+                const validName = IS_FIREFOX
+                    ? (name && /\.xpi$/i.test(name) ? name : '')
+                    : (name && /\.zip$/i.test(name) ? name : '');
+                if (validName) {
+                    zipSlotEl.innerHTML = `<code class="fc-update-code">${escapeHtmlSafe(validName)}</code>`;
                 } else {
-                    zipSlotEl.innerHTML = '<strong>the release ZIP</strong>';
+                    zipSlotEl.innerHTML = IS_FIREFOX
+                        ? '<strong>the release XPI</strong>'
+                        : '<strong>the release ZIP</strong>';
                 }
             };
 
@@ -2855,7 +2809,6 @@
 
         updatePill.addEventListener('click', (e) => {
             if (isTornDown || !latestDetectedVer) return;
-            // Allow Ctrl/Cmd/Shift click to open GitHub directly in a new tab if desired
             if (e.ctrlKey || e.metaKey || e.shiftKey) return;
             e.preventDefault();
             openUpdateModal(latestDetectedVer, false);
@@ -2863,17 +2816,32 @@
 
         async function checkExtensionUpdate(forceCheck = false) {
             if (isTornDown || !settings.checkForUpdates || !isExtensionContextValid()) return;
-            let localVer = extVersion;
 
-            const applyUpdateBanner = (remoteVer, announceToast) => {
-                if (isTornDown || !isNewerSemver(localVer, remoteVer)) return;
+            const res = await sendBgMessage({
+                type: 'CHECK_FOR_UPDATES',
+                forceCheck: Boolean(forceCheck)
+            });
+            if (isTornDown || !settings.checkForUpdates || !res || !res.ok) return;
+
+            if (res.hasUpdate && res.latestVersion) {
+                const remoteVer = res.latestVersion;
                 latestDetectedVer = remoteVer;
+                if (res.releaseNotes) {
+                    cachedReleaseMeta = {
+                        version: remoteVer,
+                        body: res.releaseNotes,
+                        publishedAt: res.publishedAt || '',
+                        assetName: res.assetName || '',
+                        fetchError: null
+                    };
+                }
                 const releaseUrl = `https://github.com/ArvindSaini978/Filecrypt-Decryptor/releases/tag/ext-v${remoteVer}`;
                 updatePill.href = releaseUrl;
                 updatePill.textContent = `★ Update v${remoteVer}`;
                 updatePill.title = `Click to see What's New in v${remoteVer} & download update`;
                 updatePill.style.display = 'inline-flex';
-                if (announceToast) {
+
+                if (res.freshlyDetected || forceCheck) {
                     showToast(
                         `★ Update Available (v${remoteVer})`,
                         `Click "★ Update v${remoteVer}" in the toolbar to view What's New & download the update.`,
@@ -2881,83 +2849,6 @@
                         6000
                     );
                 }
-            };
-
-            try {
-                if (!forceCheck && isExtensionContextValid() && chrome.storage && chrome.storage.local) {
-                    const cached = await new Promise((resolve) => {
-                        try {
-                            chrome.storage.local.get([UPDATE_CACHE_KEY], (res) => {
-                                try {
-                                    if (chrome.runtime && chrome.runtime.lastError) {
-                                        resolve(null);
-                                        return;
-                                    }
-                                    resolve(res);
-                                } catch (err) {
-                                    resolve(null);
-                                }
-                            });
-                        } catch (err) {
-                            resolve(null);
-                        }
-                    });
-                    if (isTornDown) return;
-                    const info = cached && cached[UPDATE_CACHE_KEY];
-                    if (info && info.checkedAt && (Date.now() - info.checkedAt < UPDATE_CACHE_TTL_MS)) {
-                        if (info.latestVersion) {
-                            if (info.releaseNotes) {
-                                cachedReleaseMeta = {
-                                    version: info.latestVersion,
-                                    body: info.releaseNotes,
-                                    publishedAt: info.publishedAt || '',
-                                    assetName: info.assetName || '',
-                                    fetchError: null
-                                };
-                            }
-                            applyUpdateBanner(info.latestVersion, false);
-                        }
-                        return;
-                    }
-                }
-
-                const res = await fetch(
-                    'https://raw.githubusercontent.com/ArvindSaini978/Filecrypt-Decryptor/master/browser-extension/manifest.json',
-                    { cache: 'no-store' }
-                );
-                if (isTornDown || !res.ok) return;
-                const remoteManifest = await res.json();
-                if (isTornDown) return;
-                const remoteVer = (remoteManifest && remoteManifest.version) ? String(remoteManifest.version).trim() : '';
-                if (!remoteVer) return;
-
-                if (isExtensionContextValid() && chrome.storage && chrome.storage.local) {
-                    try {
-                        chrome.storage.local.get([UPDATE_CACHE_KEY], (prev) => {
-                            const existing = (prev && prev[UPDATE_CACHE_KEY]) || {};
-                            const keepNotes = existing.latestVersion === remoteVer;
-                            chrome.storage.local.set({
-                                [UPDATE_CACHE_KEY]: {
-                                    checkedAt: Date.now(),
-                                    latestVersion: remoteVer,
-                                    releaseNotes: keepNotes ? existing.releaseNotes : undefined,
-                                    publishedAt: keepNotes ? existing.publishedAt : undefined,
-                                    assetName: keepNotes ? existing.assetName : undefined
-                                }
-                            }, () => {
-                                try { void (chrome.runtime && chrome.runtime.lastError); } catch (e) { }
-                            });
-                        });
-                    } catch (e) { }
-                }
-
-                if (isNewerSemver(localVer, remoteVer)) {
-                    // Pre-warm the release notes cache in the background
-                    fetchReleaseChangelog(remoteVer, false).catch(() => { });
-                    applyUpdateBanner(remoteVer, true);
-                }
-            } catch (e) {
-                dlog('UPDATE_CHK', 'Could not check for extension updates');
             }
         }
 
@@ -3085,34 +2976,6 @@
         // --------------------------------------------------------------------
         // 7. PARALLEL ZERO-TAB INVISIBLE RESOLVER
         // --------------------------------------------------------------------
-        function sendBgMessage(payload) {
-            return new Promise((resolve) => {
-                if (isTornDown || !isExtensionContextValid()) {
-                    resolve({ ok: false, error: 'Extension context invalidated' });
-                    return;
-                }
-                try {
-                    chrome.runtime.sendMessage(payload, (res) => {
-                        try {
-                            if (isTornDown || !isExtensionContextValid()) {
-                                resolve({ ok: false, error: 'Extension context invalidated' });
-                                return;
-                            }
-                            if (chrome.runtime.lastError) {
-                                resolve({ ok: false, error: chrome.runtime.lastError.message });
-                            } else {
-                                resolve(res || { ok: false });
-                            }
-                        } catch (cbErr) {
-                            resolve({ ok: false, error: cbErr.message });
-                        }
-                    });
-                } catch (err) {
-                    resolve({ ok: false, error: err.message });
-                }
-            });
-        }
-
         async function resolveLinkInvisibleParallel(task) {
             if (isTornDown) return null;
             if (settings.instantCnl && task.cnlUrl && !task.forceManualOnce) {
@@ -3980,7 +3843,7 @@
             document.body.removeChild(temp);
         }
 
-        // Register deterministic table/UI teardown so turning OFF reverts 100% to native Filecrypt
+        // Register in-memory state cleanup (DOM restoration is handled centrally by page-shield.js)
         teardownCallbacks.push(() => {
             globalQueue.length = 0;
             isHoldingRedecrypt = false;
@@ -3999,26 +3862,6 @@
             }
             closeSettingsPopover();
             onSettingsExternalSync = null;
-            if (settingsPopover && settingsPopover.parentNode) {
-                settingsPopover.remove();
-            }
-            if (toolbar && toolbar.parentNode) {
-                toolbar.remove();
-            }
-            targetTable.querySelectorAll('.fc-injected').forEach(el => el.remove());
-            modifiedActionCells.forEach(({ cell, origClass }) => {
-                cell.classList.remove('fc-action-cell');
-                if (origClass === null) {
-                    if (!cell.className.trim()) cell.removeAttribute('class');
-                } else {
-                    cell.setAttribute('class', origClass);
-                }
-            });
-            targetTable.querySelectorAll('.fc-orig-hidden').forEach(el => el.classList.remove('fc-orig-hidden'));
-            targetTable.querySelectorAll('tr').forEach(row => {
-                row.classList.remove('fc-episode-start', 'fc-row-offline', 'fc-row-pinned', 'fc-hidden-row');
-            });
-            delete targetTable.dataset.fcInitialized;
         });
 
         startDecryptionSuite();
@@ -4058,6 +3901,9 @@
         if (!allowed) {
             teardownDecryptor();
             return;
+        }
+        if (document.documentElement) {
+            document.documentElement.dataset.fcMounted = 'true';
         }
         setShieldActive(true);
         const staleStyle = document.getElementById('fc-decryptor-styles');
