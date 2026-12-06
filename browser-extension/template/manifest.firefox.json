@@ -2,14 +2,19 @@
   "manifest_version": 3,
   "name": "Filecrypt Decryptor",
   "short_name": "Filecrypt Decryptor",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "ArvindSaini978",
   "homepage_url": "https://github.com/ArvindSaini978/Filecrypt-Decryptor",
   "description": "Instantly decrypts and resolves Filecrypt containers in-page with native AES-128 CNL, parallel link resolution & ad/popup shield.",
   "browser_specific_settings": {
     "gecko": {
       "id": "filecrypt-decryptor@arvindsaini978",
-      "strict_min_version": "128.0"
+      "strict_min_version": "128.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
     }
   },
   "icons": {
@@ -20,7 +25,7 @@
     "128": "icon/icon_128.png"
   },
   "action": {
-    "default_title": "Filecrypt Decryptor v1.1.0",
+    "default_title": "Filecrypt Decryptor v1.2.0",
     "default_popup": "popup.html",
     "default_icon": {
       "16": "icon/icon_16.png",

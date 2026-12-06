@@ -1,5 +1,5 @@
 // ==============================================================================
-// Filecrypt Decryptor (Browser Extension) v1.1.0
+// Filecrypt Decryptor (Browser Extension) v1.2.0
 // Copyright (C) 2026 ArvindSaini978 (https://github.com/ArvindSaini978)
 // Repository: https://github.com/ArvindSaini978/Filecrypt-Decryptor
 //
@@ -199,13 +199,19 @@
                                                     <strong style="color:#f8fafc !important;">1.</strong> Try clicking the clean container URL below to reload without the stuck token.
                                                 </div>
                                                 <div style="display:block !important;">
-                                                    <strong style="color:#f8fafc !important;">2.</strong> If it stays stuck, another ad-blocker's CSP/filter rule is blocking Cloudflare. Disable your other ad-blocker on <code style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace !important;background:rgba(255,255,255,0.08) !important;padding:1px 5px !important;border-radius:4px !important;color:#5bcdff !important;">${window.location.hostname}</code> <span style="color:#b4c4d9 !important;">(you can disable it temporarily and turn it back on right after Filecrypt loads — Filecrypt Decryptor also has a built-in Ad &amp; Popup Shield)</span>, then click the clean URL below:
+                                                    <strong style="color:#f8fafc !important;">2.</strong> If it stays stuck, another ad-blocker's CSP/filter rule is blocking Cloudflare. Disable your other ad-blocker on <code id="fc-cf-host-code" style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace !important;background:rgba(255,255,255,0.08) !important;padding:1px 5px !important;border-radius:4px !important;color:#5bcdff !important;"></code> <span style="color:#b4c4d9 !important;">(you can disable it temporarily and turn it back on right after Filecrypt loads — Filecrypt Decryptor also has a built-in Ad &amp; Popup Shield)</span>, then click the clean URL below:
                                                 </div>
                                             </div>
-                                            <a id="fc-cf-clean-link" href="${cleanUrl}" style="display:block !important;visibility:visible !important;padding:8px 11px !important;background:rgba(56,189,248,0.11) !important;border:1px solid rgba(56,189,248,0.38) !important;border-radius:7px !important;color:#50c9ff !important;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace !important;font-size:12px !important;font-weight:600 !important;text-decoration:none !important;word-break:break-all !important;transition:background-color 0.15s ease,border-color 0.15s ease !important;">
-                                                🔗 ${cleanUrl}
-                                            </a>
+                                            <a id="fc-cf-clean-link" href="#" style="display:block !important;visibility:visible !important;padding:8px 11px !important;background:rgba(56,189,248,0.11) !important;border:1px solid rgba(56,189,248,0.38) !important;border-radius:7px !important;color:#50c9ff !important;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace !important;font-size:12px !important;font-weight:600 !important;text-decoration:none !important;word-break:break-all !important;transition:background-color 0.15s ease,border-color 0.15s ease !important;"></a>
                                         `;
+
+                                        const hostCodeEl = banner.querySelector('#fc-cf-host-code');
+                                        if (hostCodeEl) hostCodeEl.textContent = window.location.hostname;
+                                        const cleanLinkEl = banner.querySelector('#fc-cf-clean-link');
+                                        if (cleanLinkEl) {
+                                            cleanLinkEl.href = cleanUrl;
+                                            cleanLinkEl.textContent = `🔗 ${cleanUrl}`;
+                                        }
 
                                         (document.documentElement || document.body).appendChild(banner);
 
@@ -2307,10 +2313,10 @@
         const stalePopover = document.getElementById('fc-settings-popover');
         if (stalePopover) stalePopover.remove();
 
-        let extVersion = '1.1.0';
+        let extVersion = '1.2.0';
         try {
             if (isExtensionContextValid() && chrome.runtime.getManifest) {
-                extVersion = chrome.runtime.getManifest().version || '1.1.0';
+                extVersion = chrome.runtime.getManifest().version || '1.2.0';
             }
         } catch (e) { }
 
